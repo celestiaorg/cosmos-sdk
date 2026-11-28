@@ -258,6 +258,9 @@ max-txs = {{ .Mempool.MaxTxs }}
 # Speedups that never change the app hash, events or gas. A missing key means true.
 [performance]
 
+# Cache decoded validators and params during block execution.
+execution-caches = {{ .Performance.ExecutionCaches }}
+
 # Write, hash and commit the stores in parallel.
 parallel-commit = {{ .Performance.ParallelCommit }}
 

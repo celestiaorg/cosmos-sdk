@@ -79,8 +79,9 @@ const (
 	FlagShutdownGrace       = "shutdown-grace"
 
 	// app.toml [performance] keys; a missing key means true.
-	FlagParallelCommit = "performance.parallel-commit"
-	FlagAsyncPruning   = "performance.async-pruning"
+	FlagExecutionCaches = "performance.execution-caches"
+	FlagParallelCommit  = "performance.parallel-commit"
+	FlagAsyncPruning    = "performance.async-pruning"
 	// FlagDeferredPersistence is "sync" (default), "always" or "off".
 	FlagDeferredPersistence   = "performance.deferred-persistence"
 	FlagDeferredFlushInterval = "performance.deferred-flush-interval"

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/log"
 	"cosmossdk.io/store/cachemulti"
+	"cosmossdk.io/store/changeset"
 	"cosmossdk.io/store/dbadapter"
 	"cosmossdk.io/store/iavl"
 	"cosmossdk.io/store/listenkv"
@@ -62,18 +64,32 @@ type Store struct {
 	pruningManager      *pruning.Manager
 	iavlCacheSize       int
 	iavlDisableFastNode bool
-	storesParams        map[types.StoreKey]storeParams
-	stores              map[types.StoreKey]types.CommitKVStore
-	keysByName          map[string]types.StoreKey
-	initialVersion      int64
-	removalMap          map[types.StoreKey]bool
-	traceWriter         io.Writer
-	traceContext        types.TraceContext
-	traceContextMutex   sync.Mutex
-	interBlockCache     types.MultiStorePersistentCache
-	listeners           map[types.StoreKey]*types.MemoryListener
-	metrics             metrics.StoreMetrics
-	commitHeader        cmtproto.Header
+	// iavlSyncPruning should rarely be set to true.
+	// The Prune command will automatically set this to true.
+	// This allows the prune command to wait for the pruning to finish before returning.
+	iavlSyncPruning   bool
+	storesParams      map[types.StoreKey]storeParams
+	stores            map[types.StoreKey]types.CommitKVStore
+	keysByName        map[string]types.StoreKey
+	initialVersion    int64
+	removalMap        map[types.StoreKey]bool
+	traceWriter       io.Writer
+	traceContext      types.TraceContext
+	traceContextMutex sync.Mutex
+	interBlockCache   types.MultiStorePersistentCache
+	listeners         map[types.StoreKey]*types.MemoryListener
+	metrics           metrics.StoreMetrics
+	commitHeader      cmtproto.Header
+	parallelCommit    bool            // see SetParallelCommit
+	loadedStores      []io.Closer     // stores opened by the running loadVersion
+	celestiaDeferred  *deferredDriver // see SetDeferredPersistence
+	// celestiaMarkerDeferred is true while the persisted marker says deferred.
+	celestiaMarkerDeferred bool
+	snapshotInterval       uint64
+	// celestiaLoadOpts are the store load options of the running loadVersion.
+	celestiaLoadOpts iavl.LoadStoreOptions
+	cs               *changeset.Recorder // changeset recording (changeset.go); nil unless enabled
+	csApply          bool                // changeset applier mode (changeset.go)
 }
 
 var (
@@ -98,6 +114,8 @@ func NewStore(db dbm.DB, logger log.Logger, metricGatherer metrics.StoreMetrics)
 		removalMap:          make(map[types.StoreKey]bool),
 		pruningManager:      pruning.NewManager(db, logger),
 		metrics:             metricGatherer,
+		parallelCommit:      true,
+		cs:                  changeset.FromEnv(),
 	}
 }
 
@@ -122,6 +140,7 @@ func (rs *Store) SetMetrics(metrics metrics.StoreMetrics) {
 // It is used by the store to determine which heights to retain until after the snapshot is complete.
 func (rs *Store) SetSnapshotInterval(snapshotInterval uint64) {
 	rs.pruningManager.SetSnapshotInterval(snapshotInterval)
+	rs.snapshotInterval = snapshotInterval
 }
 
 func (rs *Store) SetIAVLCacheSize(cacheSize int) {
@@ -130,6 +149,11 @@ func (rs *Store) SetIAVLCacheSize(cacheSize int) {
 
 func (rs *Store) SetIAVLDisableFastNode(disableFastNode bool) {
 	rs.iavlDisableFastNode = disableFastNode
+}
+
+// SetIAVLSyncPruning makes IAVL stores prune old versions inside Commit.
+func (rs *Store) SetIAVLSyncPruning(syncPruning bool) {
+	rs.iavlSyncPruning = syncPruning
 }
 
 // GetStoreType implements Store.
@@ -180,8 +204,7 @@ func (rs *Store) StoreKeysByName() map[string]types.StoreKey {
 
 // LoadLatestVersionAndUpgrade implements CommitMultiStore
 func (rs *Store) LoadLatestVersionAndUpgrade(upgrades *types.StoreUpgrades) error {
-	ver := GetLatestVersion(rs.db)
-	return rs.loadVersion(ver, upgrades)
+	return rs.loadLatestVersion(upgrades)
 }
 
 // LoadVersionAndUpgrade allows us to rename substores while loading an older version
@@ -191,16 +214,47 @@ func (rs *Store) LoadVersionAndUpgrade(ver int64, upgrades *types.StoreUpgrades)
 
 // LoadLatestVersion implements CommitMultiStore.
 func (rs *Store) LoadLatestVersion() error {
-	ver := GetLatestVersion(rs.db)
-	return rs.loadVersion(ver, nil)
+	return rs.loadLatestVersion(nil)
 }
 
 // LoadVersion implements CommitMultiStore.
 func (rs *Store) LoadVersion(ver int64) error {
-	return rs.loadVersion(ver, nil)
+	return rs.loadVersionWithOpts(ver, nil, iavl.LoadStoreOptions{})
 }
 
-func (rs *Store) loadVersion(ver int64, upgrades *types.StoreUpgrades) error {
+// loadLatestVersion loads the latest multistore version, in deferred mode
+// when configured.
+func (rs *Store) loadLatestVersion(upgrades *types.StoreUpgrades) error {
+	ver := GetLatestVersion(rs.db)
+	opts, err := rs.deferredLoadOptions()
+	if err != nil {
+		return err
+	}
+	return rs.loadVersionWithOpts(ver, upgrades, opts)
+}
+
+// loadVersionWithOpts is loadVersion with celestia store load options.
+func (rs *Store) loadVersionWithOpts(ver int64, upgrades *types.StoreUpgrades, opts iavl.LoadStoreOptions) error {
+	rs.celestiaLoadOpts = opts
+	defer func() { rs.celestiaLoadOpts = iavl.LoadStoreOptions{} }()
+	return rs.loadVersion(ver, upgrades)
+}
+
+func (rs *Store) loadVersion(ver int64, upgrades *types.StoreUpgrades) (err error) {
+	// On failure, stop the background pruning of the stores this call opened.
+	rs.loadedStores = nil
+	defer func() {
+		if err != nil {
+			if celestiaLoadHook != nil {
+				celestiaLoadHook(rs.loadedStores)
+			}
+			_ = closeAll(rs.loadedStores)
+		}
+		rs.loadedStores = nil
+	}()
+	if err := rs.deferredBeforeLoad(); err != nil {
+		return err
+	}
 	infos := make(map[string]types.StoreInfo)
 
 	rs.logger.Debug("loadVersion", "ver", ver)
@@ -259,7 +313,8 @@ func (rs *Store) loadVersion(ver int64, upgrades *types.StoreUpgrades) error {
 
 		// If it was deleted, remove all data
 		if upgrades.IsDeleted(key.Name()) {
-			if err := deleteKVStore(store.(types.KVStore)); err != nil {
+			// the changeset applier replays the recorded deletes instead
+			if err := rs.deleteKVStoreUnlessApplying(store.(types.KVStore)); err != nil {
 				return errorsmod.Wrapf(err, "failed to delete store %s", key.Name())
 			}
 			rs.removalMap[key] = true
@@ -276,7 +331,8 @@ func (rs *Store) loadVersion(ver int64, upgrades *types.StoreUpgrades) error {
 			}
 
 			// move all data
-			if err := moveKVStoreData(oldStore.(types.KVStore), store.(types.KVStore)); err != nil {
+			// the changeset applier replays the recorded moves instead
+			if err := rs.moveKVStoreDataUnlessApplying(oldStore.(types.KVStore), store.(types.KVStore)); err != nil {
 				return errorsmod.Wrapf(err, "failed to move store %s -> %s", oldName, key.Name())
 			}
 
@@ -289,11 +345,14 @@ func (rs *Store) loadVersion(ver int64, upgrades *types.StoreUpgrades) error {
 
 	rs.lastCommitInfo = cInfo
 	rs.stores = newStores
+	rs.loadedStores = nil // in use now
+	rs.deferredAfterLoad(ver, rs.celestiaLoadOpts.Deferred)
 
 	// load any snapshot heights we missed from disk to be pruned on the next run
 	if err := rs.pruningManager.LoadSnapshotHeights(rs.db); err != nil {
 		return err
 	}
+	rs.recordUpgrade(upgrades)
 
 	return nil
 }
@@ -383,9 +442,7 @@ func (rs *Store) getTracingContext() types.TraceContext {
 	}
 
 	ctx := types.TraceContext{}
-	for k, v := range rs.traceContext {
-		ctx[k] = v
-	}
+	maps.Copy(ctx, rs.traceContext)
 
 	return ctx
 }
@@ -460,6 +517,10 @@ func (rs *Store) LastCommitID() types.CommitID {
 
 // Commit implements Committer/CommitStore.
 func (rs *Store) Commit() types.CommitID {
+	rs.deferredBeforeCommit()
+	if rs.celestiaDeferred.isActive() {
+		return rs.commitDeferred()
+	}
 	var previousHeight, version int64
 	if rs.lastCommitInfo.GetVersion() == 0 && rs.initialVersion > 1 {
 		// This case means that no commit has been made in the store, we
@@ -479,8 +540,9 @@ func (rs *Store) Commit() types.CommitID {
 		rs.logger.Debug("commit header and version mismatch", "header_height", rs.commitHeader.Height, "version", version)
 	}
 
-	rs.lastCommitInfo = commitStores(version, rs.stores, rs.removalMap)
+	rs.lastCommitInfo = commitStores(version, rs.stores, rs.removalMap, rs.parallelCommit)
 	rs.lastCommitInfo.Timestamp = rs.commitHeader.Time
+	rs.recordCommit(version, true) // before the commit info makes version the loaded one
 	defer rs.flushMetadata(rs.db, version, rs.lastCommitInfo)
 
 	// remove remnants of removed stores
@@ -514,6 +576,7 @@ func (rs *Store) WorkingHash() []byte {
 	storeInfos := make([]types.StoreInfo, 0, len(rs.stores))
 	storeKeys := keysFromStoreKeyMap(rs.stores)
 
+	var wantHash []types.StoreKey
 	for _, key := range storeKeys {
 		store := rs.stores[key]
 
@@ -522,14 +585,18 @@ func (rs *Store) WorkingHash() []byte {
 		}
 
 		if !rs.removalMap[key] {
-			si := types.StoreInfo{
-				Name: key.Name(),
-				CommitId: types.CommitID{
-					Hash: store.WorkingHash(),
-				},
-			}
-			storeInfos = append(storeInfos, si)
+			wantHash = append(wantHash, key)
 		}
+	}
+	hashes := workingHashes(rs.stores, wantHash, rs.parallelCommit)
+	for i, key := range wantHash {
+		si := types.StoreInfo{
+			Name: key.Name(),
+			CommitId: types.CommitID{
+				Hash: hashes[i],
+			},
+		}
+		storeInfos = append(storeInfos, si)
 	}
 
 	sort.SliceStable(storeInfos, func(i, j int) bool {
@@ -553,16 +620,22 @@ func (rs *Store) CacheWrapWithTrace(_ io.Writer, _ types.TraceContext) types.Cac
 // It implements the MultiStore interface.
 func (rs *Store) CacheMultiStore() types.CacheMultiStore {
 	stores := make(map[types.StoreKey]types.CacheWrapper)
+	listening := false
 	for k, v := range rs.stores {
 		store := types.KVStore(v)
 		// Wire the listenkv.Store to allow listeners to observe the writes from the cache store,
 		// set same listeners on cache store will observe duplicated writes.
 		if rs.ListeningEnabled(k) {
 			store = listenkv.NewStore(store, k, rs.listeners[k])
+			listening = true
 		}
 		stores[k] = store
 	}
-	return cachemulti.NewStore(rs.db, stores, rs.keysByName, rs.traceWriter, rs.getTracingContext())
+	cms := cachemulti.NewStore(rs.db, stores, rs.keysByName, rs.traceWriter, rs.getTracingContext())
+	if rs.parallelCommit && !listening {
+		cms = cachemulti.WithParallelWrite(cms)
+	}
+	return cms
 }
 
 // CacheMultiStoreWithVersion is analogous to CacheMultiStore except that it
@@ -774,6 +847,9 @@ func (rs *Store) Query(req *types.RequestQuery) (*types.ResponseQuery, error) {
 // starting a new chain at an arbitrary height.
 func (rs *Store) SetInitialVersion(version int64) error {
 	rs.initialVersion = version
+	if rs.cs != nil {
+		rs.cs.RecordInitialVersion(version)
+	}
 
 	// Loop through all the stores, if it's an IAVL store, then set initial
 	// version on it.
@@ -820,6 +896,8 @@ func (rs *Store) Snapshot(height uint64, protoWriter protoio.Writer) error {
 	if height > uint64(GetLatestVersion(rs.db)) {
 		return errorsmod.Wrapf(types.ErrLogic, "cannot snapshot future height %v", height)
 	}
+	rs.deferredSnapshotStart()
+	defer rs.deferredSnapshotDone(int64(height)) //nolint:gosec,nolintlint // checked against the latest version above (G115 on newer gosec)
 
 	// Collect stores to snapshot (only IAVL stores are supported)
 	type namedStore struct {
@@ -874,7 +952,7 @@ func (rs *Store) Snapshot(height uint64, protoWriter protoio.Writer) error {
 			nodeCount := 0
 			for {
 				node, err := exporter.Next()
-				if err == iavltree.ErrorExportDone {
+				if errors.Is(err, iavltree.ErrorExportDone) {
 					rs.logger.Debug("snapshot Done", "store", store.name, "nodeCount", nodeCount)
 					break
 				} else if err != nil {
@@ -898,7 +976,6 @@ func (rs *Store) Snapshot(height uint64, protoWriter protoio.Writer) error {
 
 			return nil
 		}()
-
 		if err != nil {
 			return err
 		}
@@ -921,7 +998,7 @@ loop:
 	for {
 		snapshotItem = snapshottypes.SnapshotItem{}
 		err := protoReader.ReadMsg(&snapshotItem)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
 			return snapshottypes.SnapshotItem{}, errorsmod.Wrap(err, "invalid protobuf message")
@@ -1008,19 +1085,14 @@ func (rs *Store) loadCommitStoreFromParams(key types.StoreKey, id types.CommitID
 		panic("recursive MultiStores not yet supported")
 
 	case types.StoreTypeIAVL:
-		var store types.CommitKVStore
-		var err error
-
-		if params.initialVersion == 0 {
-			store, err = iavl.LoadStore(db, rs.logger, key, id, rs.iavlCacheSize, rs.iavlDisableFastNode, rs.metrics)
-		} else {
-			store, err = iavl.LoadStoreWithInitialVersion(db, rs.logger, key, id, params.initialVersion, rs.iavlCacheSize, rs.iavlDisableFastNode, rs.metrics)
-		}
-
+		store, err := iavl.LoadStoreWithCelestiaOpts(db, rs.logger, key, id, params.initialVersion, rs.iavlCacheSize, rs.iavlDisableFastNode, rs.metrics, rs.celestiaLoadOpts, iavltree.AsyncPruningOption(!rs.iavlSyncPruning))
 		if err != nil {
 			return nil, err
 		}
-
+		if c, ok := store.(io.Closer); ok {
+			rs.loadedStores = append(rs.loadedStores, c)
+		}
+		rs.attachChangeset(key, store)
 		if rs.interBlockCache != nil {
 			// Wrap and get a CommitKVStore with inter-block caching. Note, this should
 			// only wrap the primary CommitKVStore, not any store that is already
@@ -1077,6 +1149,17 @@ func (rs *Store) buildCommitInfo(version int64) *types.CommitInfo {
 func (rs *Store) RollbackToVersion(target int64) error {
 	if target <= 0 {
 		return fmt.Errorf("invalid rollback height target: %d", target)
+	}
+	if err := rs.deferredRollbackCheck(); err != nil {
+		return err
+	}
+	// celestia: refuse before touching any store if one lacks the target, e.g.
+	// stores at different first versions after a kill during the collapse
+	// that turns deferred persistence on.
+	for _, st := range rs.namedIAVLStores() {
+		if !st.VersionExists(target) {
+			return fmt.Errorf("store %s has no version %d; nothing was rolled back", st.name, target)
+		}
 	}
 
 	for key, store := range rs.stores {
@@ -1136,6 +1219,7 @@ func (rs *Store) flushMetadata(db dbm.DB, version int64, cInfo *types.CommitInfo
 	}
 
 	flushLatestVersion(batch, version)
+	rs.markStock(batch, version)
 
 	if err := batch.WriteSync(); err != nil {
 		panic(fmt.Errorf("error on batch write %w", err))
@@ -1177,26 +1261,13 @@ func GetLatestVersion(db dbm.DB) int64 {
 }
 
 // Commits each store and returns a new commitInfo.
-func commitStores(version int64, storeMap map[types.StoreKey]types.CommitKVStore, removalMap map[types.StoreKey]bool) *types.CommitInfo {
+func commitStores(version int64, storeMap map[types.StoreKey]types.CommitKVStore, removalMap map[types.StoreKey]bool, parallel bool) *types.CommitInfo {
 	storeInfos := make([]types.StoreInfo, 0, len(storeMap))
 	storeKeys := keysFromStoreKeyMap(storeMap)
+	ids := commitIDs(version, storeMap, storeKeys, parallel)
 
-	for _, key := range storeKeys {
-		store := storeMap[key]
-		last := store.LastCommitID()
-
-		// If a commit event execution is interrupted, a new iavl store's version
-		// will be larger than the RMS's metadata, when the block is replayed, we
-		// should avoid committing that iavl store again.
-		var commitID types.CommitID
-		if last.Version >= version {
-			last.Version = version
-			commitID = last
-		} else {
-			commitID = store.Commit()
-		}
-
-		storeType := store.GetStoreType()
+	for i, key := range storeKeys {
+		storeType := storeMap[key].GetStoreType()
 		if storeType == types.StoreTypeTransient || storeType == types.StoreTypeMemory {
 			continue
 		}
@@ -1204,7 +1275,7 @@ func commitStores(version int64, storeMap map[types.StoreKey]types.CommitKVStore
 		if !removalMap[key] {
 			si := types.StoreInfo{}
 			si.Name = key.Name()
-			si.CommitId = commitID
+			si.CommitId = ids[i]
 			storeInfos = append(storeInfos, si)
 		}
 	}

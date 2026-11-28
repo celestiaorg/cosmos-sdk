@@ -13,6 +13,7 @@ import (
 	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/log"
 	"cosmossdk.io/store/cachekv"
+	"cosmossdk.io/store/changeset"
 	"cosmossdk.io/store/internal/kv"
 	"cosmossdk.io/store/metrics"
 	pruningtypes "cosmossdk.io/store/pruning/types"
@@ -38,6 +39,11 @@ type Store struct {
 	tree    Tree
 	logger  log.Logger
 	metrics metrics.StoreMetrics
+
+	// changeset recording (changeset.go); nil unless enabled
+	cs     *changeset.Recorder
+	csName string
+	csOps  []changeset.Op
 }
 
 // LoadStore returns an IAVL Store as a CommitKVStore. Internally, it will load the
@@ -52,8 +58,54 @@ func LoadStore(db dbm.DB, logger log.Logger, key types.StoreKey, id types.Commit
 // provided DB. An error is returned if the version fails to load, or if called with a positive
 // version on an empty tree.
 func LoadStoreWithInitialVersion(db dbm.DB, logger log.Logger, key types.StoreKey, id types.CommitID, initialVersion uint64, cacheSize int, disableFastNode bool, metrics metrics.StoreMetrics) (types.CommitKVStore, error) {
-	tree := iavl.NewMutableTree(wrapper.NewDBWrapper(db), cacheSize, disableFastNode, logger, iavl.InitialVersionOption(initialVersion))
+	return LoadStoreWithOpts(db, logger, key, id, initialVersion, cacheSize, disableFastNode, metrics, iavl.AsyncPruningOption(true))
+}
 
+// LoadStoreWithOpts opens the store's IAVL tree at id.Version with the given tree options.
+func LoadStoreWithOpts(db dbm.DB, logger log.Logger, key types.StoreKey, id types.CommitID, initialVersion uint64, cacheSize int, disableFastNode bool, metrics metrics.StoreMetrics, opts ...iavl.Option) (types.CommitKVStore, error) {
+	return LoadStoreWithCelestiaOpts(db, logger, key, id, initialVersion, cacheSize, disableFastNode, metrics, LoadStoreOptions{}, opts...)
+}
+
+// LoadStoreOptions are celestia store load options.
+type LoadStoreOptions struct {
+	// DiscardVersionsAboveTarget deletes a half-written version above id.Version,
+	// left by a commit killed mid-write. Set it on normal startup only. Leave it
+	// unset when loading an older version, where newer versions are real state.
+	DiscardVersionsAboveTarget bool
+
+	// Deferred loads the tree in deferred-persistence mode. id.Version is the
+	// multistore's committed version: newer on-disk versions are deleted, an
+	// interrupted deferred prune is finished and older versions are pruned.
+	Deferred bool
+
+	// DeferredKeepHistory makes a Deferred load refuse, without writing, a
+	// tree holding versions older than the ones deferred mode left.
+	DeferredKeepHistory bool
+
+	// RefuseVersionsAboveTarget fails the load when the tree has any version
+	// above id.Version, without writing. It is set when the DB was last written
+	// in deferred mode, whose leftovers only a deferred load may repair.
+	RefuseVersionsAboveTarget bool
+}
+
+// LoadStoreWithCelestiaOpts is LoadStoreWithOpts with celestia load options.
+func LoadStoreWithCelestiaOpts(db dbm.DB, logger log.Logger, key types.StoreKey, id types.CommitID, initialVersion uint64, cacheSize int, disableFastNode bool, metrics metrics.StoreMetrics, copts LoadStoreOptions, opts ...iavl.Option) (types.CommitKVStore, error) {
+	// store/v1 and app/v1 flows never require an initial version of 0
+	if initialVersion == 0 {
+		initialVersion = 1
+	}
+	opts = append(opts, iavl.InitialVersionOption(initialVersion))
+	tree := iavl.NewMutableTree(wrapper.NewDBWrapper(db), cacheSize, disableFastNode, logger, opts...)
+	st, err := loadTree(tree, logger, key, id, initialVersion, metrics, copts)
+	if err != nil {
+		// Stop the pruning goroutine of a tree we do not return.
+		_ = tree.Close()
+		return nil, err
+	}
+	return st, nil
+}
+
+func loadTree(tree *iavl.MutableTree, logger log.Logger, key types.StoreKey, id types.CommitID, initialVersion uint64, metrics metrics.StoreMetrics, copts LoadStoreOptions) (types.CommitKVStore, error) {
 	isUpgradeable, err := tree.IsUpgradeable()
 	if err != nil {
 		return nil, err
@@ -68,9 +120,41 @@ func LoadStoreWithInitialVersion(db dbm.DB, logger log.Logger, key types.StoreKe
 		)
 	}
 
-	_, err = tree.LoadVersion(id.Version)
+	if copts.Deferred {
+		load := tree.LoadVersionDeferred
+		if copts.DeferredKeepHistory {
+			load = tree.LoadVersionDeferredKeepHistory
+		}
+		if _, err := load(id.Version); err != nil {
+			return nil, fmt.Errorf("deferred persistence: loading store %s at %d: %w", key.Name(), id.Version, err)
+		}
+		return &Store{tree: tree, logger: logger, metrics: metrics}, nil
+	}
+
+	// Check before LoadVersion: deferred leftovers may not be contiguous with
+	// id.Version, which LoadVersion cannot load.
+	if copts.RefuseVersionsAboveTarget {
+		latest, err := tree.GetLatestVersion()
+		if err != nil {
+			return nil, err
+		}
+		if latest > id.Version {
+			return nil, fmt.Errorf("store %s has version %d above the committed version %d, left by deferred persistence; "+
+				"start the node once with deferred-persistence = \"sync\" and pruning other than \"nothing\" to repair it",
+				key.Name(), latest, id.Version)
+		}
+	}
+
+	// IAVL derives latest from node keys, which may belong to an incomplete version.
+	latest, err := tree.LoadVersion(id.Version)
 	if err != nil {
 		return nil, err
+	}
+
+	if copts.DiscardVersionsAboveTarget && id.Version > 0 && latest > id.Version {
+		if err := discardVersionsAboveTarget(tree, logger, key, id.Version, latest); err != nil {
+			return nil, err
+		}
 	}
 
 	if logger != nil {
@@ -82,6 +166,38 @@ func LoadStoreWithInitialVersion(db dbm.DB, logger log.Logger, key types.StoreKe
 		logger:  logger,
 		metrics: metrics,
 	}, nil
+}
+
+func discardVersionsAboveTarget(tree *iavl.MutableTree, logger log.Logger, key types.StoreKey, target, latest int64) error {
+	_, err := tree.GetImmutable(latest)
+	if err == nil {
+		// The IAVL store committed before the multistore did. Replay can commit
+		// this version again without changing it.
+		if logger != nil {
+			logger.Debug(
+				"IAVL tree is ahead of the committed version; keeping it",
+				"store_key", key.Name(),
+				"committed_version", target,
+				"tree_version", latest,
+			)
+		}
+		return nil
+	}
+	if !errors.Is(err, iavl.ErrVersionDoesNotExist) {
+		return err
+	}
+
+	if logger != nil {
+		logger.Info(
+			"discarding IAVL versions left by an interrupted commit; this may rebuild the fast node index and take a while",
+			"store_key", key.Name(),
+			"committed_version", target,
+			"tree_version", latest,
+		)
+	}
+
+	// Reload target and remove every later version, as the rollback command does.
+	return tree.LoadVersionForOverwriting(target)
 }
 
 // UnsafeNewStore returns a reference to a new IAVL Store with a given mutable
@@ -118,6 +234,14 @@ func (st *Store) GetImmutable(version int64) (*Store, error) {
 	}, nil
 }
 
+// Close stops the tree's background pruning, if any. The DB stays open.
+func (st *Store) Close() error {
+	if t, ok := st.tree.(*iavl.MutableTree); ok {
+		return t.Close()
+	}
+	return nil
+}
+
 // Commit commits the current store state and returns a CommitID with the new
 // version and hash.
 func (st *Store) Commit() types.CommitID {
@@ -126,6 +250,9 @@ func (st *Store) Commit() types.CommitID {
 	hash, version, err := st.tree.SaveVersion()
 	if err != nil {
 		panic(err)
+	}
+	if st.cs != nil {
+		st.flushRecordedOps()
 	}
 
 	return types.CommitID{
@@ -192,6 +319,9 @@ func (st *Store) Set(key, value []byte) {
 	if err != nil && st.logger != nil {
 		st.logger.Error("iavl set error", "error", err.Error())
 	}
+	if st.cs != nil && err == nil {
+		st.recordOp(changeset.OpSet, key, value)
+	}
 }
 
 // Implements types.KVStore.
@@ -220,6 +350,9 @@ func (st *Store) Delete(key []byte) {
 	_, _, err := st.tree.Remove(key)
 	if err != nil {
 		panic(err)
+	}
+	if st.cs != nil {
+		st.recordOp(changeset.OpDelete, key, nil)
 	}
 }
 

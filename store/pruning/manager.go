@@ -3,6 +3,7 @@ package pruning
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"sort"
 	"sync"
 
@@ -77,7 +78,7 @@ func (m *Manager) HandleSnapshotHeight(height int64) {
 	m.pruneSnapshotHeightsMx.Lock()
 	defer m.pruneSnapshotHeightsMx.Unlock()
 
-	m.logger.Trace("HandleSnapshotHeight", "height", height)
+	m.logger.Debug("HandleSnapshotHeight", "height", height)
 	m.pruneSnapshotHeights = append(m.pruneSnapshotHeights, height)
 	sort.Slice(m.pruneSnapshotHeights, func(i, j int) bool { return m.pruneSnapshotHeights[i] < m.pruneSnapshotHeights[j] })
 	k := 1
@@ -130,10 +131,22 @@ func (m *Manager) GetPruningHeight(height int64) int64 {
 	// the snapshot `m.pruneSnapshotHeights[0]` is already operated,
 	// so we can prune upto `m.pruneSnapshotHeights[0] + int64(m.snapshotInterval) - 1`
 	snHeight := m.pruneSnapshotHeights[0] + int64(m.snapshotInterval) - 1
-	if snHeight < pruneHeight {
-		return snHeight
+	return min(snHeight, pruneHeight)
+}
+
+// SnapshotPruneLimit returns the highest height that the snapshots taken or
+// still to be taken allow to prune, as GetPruningHeight bounds it: MaxInt64
+// without snapshots, 0 if none is recorded.
+func (m *Manager) SnapshotPruneLimit() int64 {
+	if m.snapshotInterval <= 0 {
+		return math.MaxInt64
 	}
-	return pruneHeight
+	m.pruneSnapshotHeightsMx.RLock()
+	defer m.pruneSnapshotHeightsMx.RUnlock()
+	if len(m.pruneSnapshotHeights) == 0 {
+		return 0
+	}
+	return m.pruneSnapshotHeights[0] + int64(m.snapshotInterval) - 1
 }
 
 // LoadSnapshotHeights loads the snapshot heights from the database as a crash recovery.

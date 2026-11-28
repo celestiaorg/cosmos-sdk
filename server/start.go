@@ -78,6 +78,13 @@ const (
 	FlagDisableIAVLFastNode = "iavl-disable-fastnode"
 	FlagShutdownGrace       = "shutdown-grace"
 
+	// FlagParallelCommit and FlagAsyncPruning are app.toml [performance] keys; a missing key means true.
+	FlagParallelCommit = "performance.parallel-commit"
+	FlagAsyncPruning   = "performance.async-pruning"
+	// FlagDeferredPersistence is "sync" (default), "always" or "off".
+	FlagDeferredPersistence   = "performance.deferred-persistence"
+	FlagDeferredFlushInterval = "performance.deferred-flush-interval"
+
 	// state sync-related flags
 	FlagStateSyncSnapshotInterval   = "state-sync.snapshot-interval"
 	FlagStateSyncSnapshotKeepRecent = "state-sync.snapshot-keep-recent"

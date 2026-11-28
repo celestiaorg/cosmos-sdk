@@ -203,6 +203,8 @@ type Config struct {
 // PerformanceConfig holds speedups that never change the app hash, events or
 // gas. Each can be turned off if it causes operational issues.
 type PerformanceConfig struct {
+	// ExecutionCaches caches decoded validators and params during execution.
+	ExecutionCaches bool `mapstructure:"execution-caches"`
 	// ParallelCommit writes, hashes and commits the stores concurrently.
 	ParallelCommit bool `mapstructure:"parallel-commit"`
 	// AsyncPruning prunes old IAVL versions in the background.
@@ -289,6 +291,7 @@ func DefaultConfig() *Config {
 			MaxTxs: -1,
 		},
 		Performance: PerformanceConfig{
+			ExecutionCaches:       true,
 			ParallelCommit:        true,
 			AsyncPruning:          true,
 			DeferredPersistence:   DefaultDeferredPersistence,

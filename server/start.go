@@ -78,6 +78,8 @@ const (
 	FlagDisableIAVLFastNode = "iavl-disable-fastnode"
 	FlagShutdownGrace       = "shutdown-grace"
 
+	// app.toml [performance] keys; a missing key means true.
+	FlagExecutionCaches = "performance.execution-caches"
 	// FlagParallelCommit and FlagAsyncPruning are app.toml [performance] keys; a missing key means true.
 	FlagParallelCommit = "performance.parallel-commit"
 	FlagAsyncPruning   = "performance.async-pruning"

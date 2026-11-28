@@ -20,6 +20,7 @@ import (
 	pruningtypes "github.com/cosmos/cosmos-sdk/pruning/types"
 	snapshottypes "github.com/cosmos/cosmos-sdk/snapshots/types"
 	"github.com/cosmos/cosmos-sdk/store/cachemulti"
+	"github.com/cosmos/cosmos-sdk/store/changeset"
 	"github.com/cosmos/cosmos-sdk/store/dbadapter"
 	"github.com/cosmos/cosmos-sdk/store/iavl"
 	"github.com/cosmos/cosmos-sdk/store/listenkv"
@@ -43,6 +44,7 @@ const iavlDisablefastNodeDefault = false
 type Store struct {
 	db                  dbm.DB
 	logger              log.Logger
+	celestiaLogger      log.Logger // deferred persistence and store repair lines; see SetLogger
 	lastCommitInfo      *types.CommitInfo
 	pruningManager      *pruning.Manager
 	iavlCacheSize       int
@@ -61,6 +63,14 @@ type Store struct {
 	interBlockCache types.MultiStorePersistentCache
 
 	listeners map[types.StoreKey][]types.WriteListener
+
+	deferred deferredState // deferred persistence (deferred.go)
+	writeMtx sync.Mutex    // WriteLock
+
+	repairAhead   bool // SetRepairAhead
+	loadingLatest bool // set by loadVersion while loading the latest version
+
+	cs *changeset.Recorder // changeset recording (changeset.go); nil unless CELESTIA_CHANGESET_OUT is set
 }
 
 var (
@@ -77,6 +87,7 @@ func NewStore(db dbm.DB, logger log.Logger) *Store {
 	return &Store{
 		db:                  db,
 		logger:              logger,
+		celestiaLogger:      logger,
 		iavlCacheSize:       iavl.DefaultIAVLCacheSize,
 		iavlDisableFastNode: iavlDisablefastNodeDefault,
 		storesParams:        make(map[types.StoreKey]storeParams),
@@ -85,6 +96,18 @@ func NewStore(db dbm.DB, logger log.Logger) *Store {
 		listeners:           make(map[types.StoreKey][]types.WriteListener),
 		removalMap:          make(map[types.StoreKey]bool),
 		pruningManager:      pruning.NewManager(db, logger),
+		cs:                  changeset.FromEnv(),
+	}
+}
+
+// SetLogger sets the logger for the deferred persistence and store repair
+// lines. store.NewCommitMultiStore (used by BaseApp) creates the store with a
+// no-op logger; BaseApp passes its own logger here. Upstream store logging
+// (pruning, IAVL loading) keeps the logger given to NewStore, so this adds no
+// per-block lines. It must be called before the stores are loaded.
+func (rs *Store) SetLogger(logger log.Logger) {
+	if logger != nil {
+		rs.celestiaLogger = logger
 	}
 }
 
@@ -111,7 +134,13 @@ func (rs *Store) SetIAVLCacheSize(cacheSize int) {
 }
 
 func (rs *Store) SetIAVLDisableFastNode(disableFastNode bool) {
-	rs.iavlDisableFastNode = disableFastNode
+	rs.iavlDisableFastNode = disableFastNode || (rs.deferred.mode != "" && rs.deferred.mode != DeferredOff)
+}
+
+// SetRepairAhead enables the roll back, when loading the latest version, of
+// IAVL stores that are ahead of the commit info (see repairStoreAhead).
+func (rs *Store) SetRepairAhead(enabled bool) {
+	rs.repairAhead = enabled
 }
 
 // SetLazyLoading sets if the iavl store should be loaded lazily or not
@@ -167,28 +196,47 @@ func (rs *Store) StoreKeysByName() map[string]types.StoreKey {
 
 // LoadLatestVersionAndUpgrade implements CommitMultiStore
 func (rs *Store) LoadLatestVersionAndUpgrade(upgrades *types.StoreUpgrades) error {
+	if err := rs.FlushDeferred(); err != nil { // the reload reads the disk
+		return err
+	}
 	ver := GetLatestVersion(rs.db)
 	return rs.loadVersion(ver, upgrades)
 }
 
 // LoadVersionAndUpgrade allows us to rename substores while loading an older version
 func (rs *Store) LoadVersionAndUpgrade(ver int64, upgrades *types.StoreUpgrades) error {
+	if err := rs.FlushDeferred(); err != nil { // the reload reads the disk
+		return err
+	}
 	return rs.loadVersion(ver, upgrades)
 }
 
 // LoadLatestVersion implements CommitMultiStore.
 func (rs *Store) LoadLatestVersion() error {
+	if err := rs.FlushDeferred(); err != nil { // the reload reads the disk
+		return err
+	}
 	ver := GetLatestVersion(rs.db)
 	return rs.loadVersion(ver, nil)
 }
 
 // LoadVersion implements CommitMultiStore.
 func (rs *Store) LoadVersion(ver int64) error {
+	if err := rs.FlushDeferred(); err != nil { // the reload reads the disk
+		return err
+	}
 	return rs.loadVersion(ver, nil)
 }
 
 func (rs *Store) loadVersion(ver int64, upgrades *types.StoreUpgrades) error {
 	infos := make(map[string]types.StoreInfo)
+
+	rs.decideDeferred()
+
+	// Stores ahead of the commit info are only repaired when loading the
+	// latest version (not for historic loads such as export --height).
+	rs.loadingLatest = ver == GetLatestVersion(rs.db)
+	defer func() { rs.loadingLatest = false }()
 
 	cInfo := &types.CommitInfo{}
 
@@ -205,6 +253,7 @@ func (rs *Store) loadVersion(ver int64, upgrades *types.StoreUpgrades) error {
 			infos[storeInfo.Name] = storeInfo
 		}
 	}
+	rs.recordUpgrade(upgrades)
 
 	// load each Store (note this doesn't panic on unmounted keys now)
 	newStores := make(map[types.StoreKey]types.CommitKVStore)
@@ -273,6 +322,7 @@ func (rs *Store) loadVersion(ver int64, upgrades *types.StoreUpgrades) error {
 
 	rs.lastCommitInfo = cInfo
 	rs.stores = newStores
+	rs.deferred.lastFlushed = ver
 
 	// load any pruned heights we missed from disk to be pruned on the next run
 	if err := rs.pruningManager.LoadPruningHeights(rs.db); err != nil {
@@ -411,6 +461,10 @@ func (rs *Store) LastCommitID() types.CommitID {
 
 // Commit implements Committer/CommitStore.
 func (rs *Store) Commit() types.CommitID {
+	if rs.deferredEnabled() {
+		return rs.commitDeferred()
+	}
+
 	var previousHeight, version int64
 	if rs.lastCommitInfo.GetVersion() == 0 && rs.initialVersion > 1 {
 		// This case means that no commit has been made in the store, we
@@ -426,7 +480,10 @@ func (rs *Store) Commit() types.CommitID {
 		version = previousHeight + 1
 	}
 
+	skipped := rs.skippedChangesetStores(version)
 	rs.lastCommitInfo = commitStores(version, rs.stores, rs.removalMap)
+	recordSkippedStores(skipped)
+	rs.recordCommit(version, true) // before the commit info makes version the loaded one
 	defer rs.flushMetadata(rs.db, version, rs.lastCommitInfo)
 
 	// remove remnants of removed stores
@@ -481,6 +538,20 @@ func (rs *Store) CacheMultiStore() types.CacheMultiStore {
 // any store cannot be loaded. This should only be used for querying and
 // iterating at past heights.
 func (rs *Store) CacheMultiStoreWithVersion(version int64) (types.CacheMultiStore, error) {
+	if err := rs.checkQueryHeight(version); err != nil {
+		return nil, err
+	}
+	cms, err := rs.cacheMultiStoreWithVersion(version)
+	if err != nil {
+		// a deferred flush may have dropped the height since the check above
+		if derr := rs.checkQueryHeight(version); derr != nil {
+			return nil, derr
+		}
+	}
+	return cms, err
+}
+
+func (rs *Store) cacheMultiStoreWithVersion(version int64) (types.CacheMultiStore, error) {
 	cachedStores := make(map[types.StoreKey]types.CacheWrapper)
 	var commitInfo *types.CommitInfo
 	storeInfos := map[string]bool{}
@@ -663,9 +734,19 @@ func (rs *Store) Query(req abci.RequestQuery) abci.ResponseQuery {
 		return sdkerrors.QueryResult(sdkerrors.Wrapf(sdkerrors.ErrUnknownRequest, "store %s (type %T) doesn't support queries", storeName, store), false)
 	}
 
+	if err := rs.checkQueryHeight(req.Height); err != nil {
+		return sdkerrors.QueryResult(sdkerrors.Wrap(sdkerrors.ErrInvalidHeight, err.Error()), false)
+	}
+
 	// trim the path and make the query
 	req.Path = subpath
 	res := queryable.Query(req)
+	if res.Code != 0 {
+		// a deferred flush may have dropped the height since the check above
+		if err := rs.checkQueryHeight(req.Height); err != nil {
+			return sdkerrors.QueryResult(sdkerrors.Wrap(sdkerrors.ErrInvalidHeight, err.Error()), false)
+		}
+	}
 
 	if !req.Prove || !RequireProof(subpath) {
 		return res
@@ -699,6 +780,9 @@ func (rs *Store) Query(req abci.RequestQuery) abci.ResponseQuery {
 // starting a new chain at an arbitrary height.
 func (rs *Store) SetInitialVersion(version int64) error {
 	rs.initialVersion = version
+	if rs.cs != nil {
+		rs.cs.RecordInitialVersion(version)
+	}
 
 	// Loop through all the stores, if it's an IAVL store, then set initial
 	// version on it.
@@ -927,6 +1011,20 @@ func (rs *Store) loadCommitStoreFromParams(key types.StoreKey, id types.CommitID
 			return nil, err
 		}
 
+		if rs.repairAhead && rs.loadingLatest {
+			if err := rs.repairStoreAhead(key, store.(*iavl.Store), id.Version); err != nil {
+				return nil, err
+			}
+		}
+		if rs.deferred.active {
+			if err := store.(*iavl.Store).SetDeferredPersistence(true); err != nil {
+				return nil, err
+			}
+		}
+		if rs.cs != nil {
+			store.(*iavl.Store).SetChangesetRecorder(rs.cs, key.Name())
+		}
+
 		if rs.interBlockCache != nil {
 			// Wrap and get a CommitKVStore with inter-block caching. Note, this should
 			// only wrap the primary CommitKVStore, not any store that is already
@@ -980,6 +1078,9 @@ func (rs *Store) buildCommitInfo(version int64) *types.CommitInfo {
 func (rs *Store) RollbackToVersion(target int64) error {
 	if target <= 0 {
 		return fmt.Errorf("invalid rollback height target: %d", target)
+	}
+	if err := rs.checkRollbackAllowed(target); err != nil {
+		return err
 	}
 
 	for key, store := range rs.stores {

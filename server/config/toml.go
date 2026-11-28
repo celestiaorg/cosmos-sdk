@@ -261,6 +261,12 @@ deferred-persistence = "{{ .Performance.DeferredPersistence }}"
 # 0 uses the default (100); values above 1000 run as 1000.
 deferred-flush-interval = {{ .Performance.DeferredFlushInterval }}
 
+# parallel-commit writes and commits the stores in parallel.
+parallel-commit = {{ .Performance.ParallelCommit }}
+
+# execution-caches memoizes decodes (params, validators, bech32 addresses) after each store read.
+execution-caches = {{ .Performance.ExecutionCaches }}
+
 ###############################################################################
 ###                         Store / State Streaming                         ###
 ###############################################################################
@@ -283,16 +289,6 @@ stop-node-on-error = "{{ .Streamers.File.StopNodeOnError }}"
 
 # fsync specifies if call fsync after writing the files.
 fsync = "{{ .Streamers.File.Fsync }}"
-
-###############################################################################
-###                         Performance                                     ###
-###############################################################################
-
-# Speedups that never change the app hash, events or gas. A missing key means true.
-[performance]
-
-# Write and commit the stores in parallel.
-parallel-commit = {{ .Performance.ParallelCommit }}
 `
 
 var configTemplate *template.Template

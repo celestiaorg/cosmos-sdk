@@ -411,7 +411,7 @@ func (rs *Store) commitDeferred() types.CommitID {
 		rs.logger.Debug("commit header and version mismatch", "header_height", rs.commitHeader.Height, "version", version)
 	}
 
-	newCommitInfo := commitStores(version, rs.stores, rs.removalMap, rs.parallelCommit)
+	newCommitInfo := commitStores(version, rs.stores, rs.removalMap, rs.useParallel())
 	newCommitInfo.Timestamp = rs.commitHeader.Time
 	rs.setLastCommitInfo(newCommitInfo)
 	rs.recordCommit(version, false) // a flush of version syncs the log first
@@ -557,7 +557,7 @@ func (rs *Store) namedIAVLStores() []namedIAVLStore {
 
 func (rs *Store) forEachStore(stores []*iavl.Store, f func(*iavl.Store) error) error {
 	errs := make([]error, len(stores))
-	if rs.parallelCommit && len(stores) > 1 {
+	if rs.useParallel() && len(stores) > 1 {
 		runParallel(len(stores), func(i int) { errs[i] = f(stores[i]) })
 	} else {
 		for i, st := range stores {

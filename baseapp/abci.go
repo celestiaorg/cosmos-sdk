@@ -61,6 +61,8 @@ func (app *BaseApp) InitChain(req *abci.RequestInitChain) (*abci.ResponseInitCha
 		}
 	}
 
+	app.beginSpeedups(initHeader.Height, req.Time)
+
 	// initialize states with a correct header
 	app.setState(execModeFinalize, initHeader)
 	app.setState(execModeCheck, initHeader)
@@ -719,6 +721,9 @@ func (app *BaseApp) internalFinalizeBlock(ctx context.Context, req *abci.Request
 	if err := app.validateFinalizeBlockHeight(req); err != nil {
 		return nil, err
 	}
+
+	// Before any block work: Commit reads the same catch-up state.
+	app.beginSpeedups(req.Height, req.Time)
 
 	if app.cms.TracingEnabled() {
 		app.cms.SetTracingContext(storetypes.TraceContext(

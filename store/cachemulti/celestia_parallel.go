@@ -7,11 +7,12 @@ import (
 )
 
 // WithParallelWrite makes Write flush each substore into its parent on its own
-// goroutine. Use it only on a branch of the root multistore without listeners:
-// every parent is then a distinct store, and the writes into each one keep
-// their order, so the resulting state is the same.
-func WithParallelWrite(cms Store) Store {
-	cms.parallelWrite = true
+// goroutine while active() returns true at Write time. Use it only on a branch
+// of the root multistore without listeners: every parent is then a distinct
+// store, and the writes into each one keep their order, so the resulting state
+// is the same.
+func WithParallelWrite(cms Store, active func() bool) Store {
+	cms.parallelWrite = active
 	return cms
 }
 

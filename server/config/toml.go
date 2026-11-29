@@ -248,6 +248,12 @@ snapshot-keep-recent = {{ .StateSync.SnapshotKeepRecent }}
 # means its default.
 [performance]
 
+# When signature-preverify, parallel-commit and execution-caches run:
+# "catchup" (default) only while the node is catching up (a block over 10
+# minutes old, or the host's sync signal), "always", or "off". "off" also turns
+# deferred-persistence off. The keys below turn each speedup off.
+speedups = "{{ .Performance.Speedups }}"
+
 # signature-preverify verifies a block's secp256k1 signatures in parallel before executing it.
 signature-preverify = {{ .Performance.SignaturePreverify }}
 

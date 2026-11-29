@@ -70,6 +70,9 @@ type BaseApp struct { // nolint: maligned
 	batchSigPreverifier func(ctx sdk.Context, txs []sdk.Tx)
 	sigPreverify        bool
 
+	// speedups turns the catch-up speedups on or off at each block start.
+	speedups *catchUpGate
+
 	anteHandler sdk.AnteHandler // ante handler for fee and auth
 	postHandler sdk.AnteHandler // post handler, optional, e.g. for tips
 
@@ -195,8 +198,9 @@ func NewBaseApp(
 	name string, logger log.Logger, db dbm.DB, txDecoder sdk.TxDecoder, options ...func(*BaseApp),
 ) *BaseApp {
 	app := &BaseApp{
-		logger: logger,
-		name:   name,
+		speedups: &catchUpGate{},
+		logger:   logger,
+		name:     name,
 		appStore: appStore{
 			db:             db,
 			cms:            store.NewCommitMultiStore(db),

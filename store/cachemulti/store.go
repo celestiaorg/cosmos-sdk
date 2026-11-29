@@ -32,7 +32,7 @@ type Store struct {
 	traceWriter  io.Writer
 	traceContext types.TraceContext
 
-	parallelWrite bool // see WithParallelWrite
+	parallelWrite func() bool // see WithParallelWrite
 }
 
 var _ types.CacheMultiStore = Store{}
@@ -125,7 +125,7 @@ func (cms Store) GetStoreType() types.StoreType {
 // Write calls Write on each underlying store.
 func (cms Store) Write() {
 	cms.db.Write()
-	if cms.parallelWrite && !cms.TracingEnabled() && len(cms.stores) > 1 {
+	if cms.parallelWrite != nil && !cms.TracingEnabled() && cms.parallelWrite() && len(cms.stores) > 1 {
 		cms.writeParallel()
 		return
 	}
@@ -134,12 +134,13 @@ func (cms Store) Write() {
 	}
 }
 
-// WithParallelWrite returns cms with Write writing its stores concurrently.
-// Each store writes its sorted changes into its own parent, so the result
-// does not depend on scheduling. Do not use it when the parents stream to
-// ADR-038 listeners, which expect one write at a time.
-func WithParallelWrite(cms Store) Store {
-	cms.parallelWrite = true
+// WithParallelWrite returns cms with Write writing its stores concurrently
+// while active() returns true at Write time. Each store writes its sorted
+// changes into its own parent, so the result does not depend on scheduling.
+// Do not use it when the parents stream to ADR-038 listeners, which expect one
+// write at a time.
+func WithParallelWrite(cms Store, active func() bool) Store {
+	cms.parallelWrite = active
 	return cms
 }
 

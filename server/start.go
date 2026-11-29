@@ -61,6 +61,7 @@ const (
 	FlagIAVLLazyLoading     = "iavl-lazy-loading"
 
 	// [performance] section of app.toml (no command-line flags)
+	FlagSpeedups              = "performance.speedups"
 	FlagSignaturePreverify    = "performance.signature-preverify"
 	FlagDeferredPersistence   = "performance.deferred-persistence"
 	FlagDeferredFlushInterval = "performance.deferred-flush-interval"

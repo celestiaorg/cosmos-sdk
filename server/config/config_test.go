@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -195,4 +196,42 @@ func TestValidateBasicDeferredPersistenceSharedWithMain(t *testing.T) {
 			require.Error(t, err, "%q/%d", tc.mode, tc.interval)
 		}
 	}
+}
+
+func TestSpeedupsKey(t *testing.T) {
+	cfg := DefaultConfig()
+	require.Equal(t, "catchup", cfg.Performance.Speedups)
+	cfg.MinGasPrices = "0stake"
+	for _, ok := range []string{"", "catchup", "ALWAYS", "off"} {
+		cfg.Performance.Speedups = ok
+		require.NoError(t, cfg.ValidateBasic(), ok)
+	}
+	cfg.Performance.Speedups = "fast"
+	require.ErrorContains(t, cfg.ValidateBasic(), "performance.speedups")
+
+	cfg = DefaultConfig()
+	file := filepath.Join(t.TempDir(), "app.toml")
+	WriteConfigFile(file, cfg)
+	bz, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.Contains(t, string(bz), "\nspeedups = \"catchup\"\n")
+	for _, mode := range []string{"always", "off"} {
+		cfg.Performance.Speedups = mode
+		WriteConfigFile(file, cfg)
+		v := viper.New()
+		v.SetConfigFile(file)
+		require.NoError(t, v.ReadInConfig())
+		got, err := GetConfig(v)
+		require.NoError(t, err)
+		require.Equal(t, mode, got.Performance.Speedups)
+	}
+
+	// An app.toml without the key reads as "catchup".
+	require.NoError(t, os.WriteFile(file, []byte("[performance]\nparallel-commit = true\n"), 0o600))
+	v := viper.New()
+	v.SetConfigFile(file)
+	require.NoError(t, v.ReadInConfig())
+	got, err := GetConfig(v)
+	require.NoError(t, err)
+	require.Equal(t, "catchup", got.Performance.Speedups)
 }

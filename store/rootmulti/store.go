@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	iavltree "github.com/cosmos/iavl"
 	protoio "github.com/gogo/protobuf/io"
@@ -50,7 +51,8 @@ type Store struct {
 	pruningManager      *pruning.Manager
 	iavlCacheSize       int
 	iavlDisableFastNode bool
-	parallelCommit      bool // see SetParallelCommit
+	parallelCommit      bool        // see SetParallelCommit
+	parallelIdle        atomic.Bool // see SetParallelCommitActive
 	storesParams        map[types.StoreKey]storeParams
 	stores              map[types.StoreKey]types.CommitKVStore
 	keysByName          map[string]types.StoreKey
@@ -137,6 +139,20 @@ func (rs *Store) SetSnapshotInterval(snapshotInterval uint64) {
 func (rs *Store) SetParallelCommit(enabled bool) {
 	rs.parallelCommit = enabled
 }
+
+// SetParallelCommitActive turns parallel commit on or off for the next block
+// without changing the parallel-commit setting. Call it only between blocks.
+func (rs *Store) SetParallelCommitActive(active bool) {
+	rs.parallelIdle.Store(!active)
+}
+
+// useParallel reports whether parallel commit is set and active.
+func (rs *Store) useParallel() bool {
+	return rs.parallelCommit && !rs.parallelIdle.Load()
+}
+
+// ParallelCommitActive reports whether parallel commit is set and active.
+func (rs *Store) ParallelCommitActive() bool { return rs.useParallel() }
 
 func (rs *Store) SetIAVLCacheSize(cacheSize int) {
 	rs.iavlCacheSize = cacheSize
@@ -490,7 +506,7 @@ func (rs *Store) Commit() types.CommitID {
 	}
 
 	skipped := rs.skippedChangesetStores(version)
-	rs.lastCommitInfo = commitStores(version, rs.stores, rs.removalMap, rs.parallelCommit)
+	rs.lastCommitInfo = commitStores(version, rs.stores, rs.removalMap, rs.useParallel())
 	recordSkippedStores(skipped)
 	rs.recordCommit(version, true) // before the commit info makes version the loaded one
 	defer rs.flushMetadata(rs.db, version, rs.lastCommitInfo)
@@ -544,7 +560,7 @@ func (rs *Store) CacheMultiStore() types.CacheMultiStore {
 	cms := cachemulti.NewStore(rs.db, stores, rs.keysByName, rs.traceWriter, rs.getTracingContext())
 	if rs.parallelCommit && !listening {
 		// Listeners expect writes one at a time, so they keep the sequential Write.
-		cms = cachemulti.WithParallelWrite(cms)
+		cms = cachemulti.WithParallelWrite(cms, rs.useParallel)
 	}
 	return cms
 }

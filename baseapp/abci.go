@@ -57,6 +57,8 @@ func (app *BaseApp) InitChain(req abci.RequestInitChain) (res abci.ResponseInitC
 	}
 
 	// initialize the deliver state and check state with a correct header
+	app.beginSpeedups(initHeader.Height, req.Time)
+
 	app.setDeliverState(initHeader)
 	app.setCheckState(initHeader)
 	app.chainID = req.ChainId
@@ -152,6 +154,9 @@ func (app *BaseApp) BeginBlock(req abci.RequestBeginBlock) (res abci.ResponseBeg
 	if err := app.validateHeight(req); err != nil {
 		panic(err)
 	}
+
+	// Before any block work: DeliverTx and Commit read the same catch-up state.
+	app.beginSpeedups(req.Header.Height, req.Header.Time)
 
 	// Initialize the DeliverTx state. If this is the first block, it should
 	// already be initialized in InitChain. Otherwise app.deliverState will be

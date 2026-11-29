@@ -26,6 +26,7 @@ import (
 
 	"cosmossdk.io/log"
 	"cosmossdk.io/store"
+	"cosmossdk.io/store/rootmulti"
 	"cosmossdk.io/store/snapshots"
 	snapshottypes "cosmossdk.io/store/snapshots/types"
 	storetypes "cosmossdk.io/store/types"
@@ -568,6 +569,7 @@ func DefaultBaseappOptions(appOpts types.AppOptions) []func(*baseapp.BaseApp) {
 		baseapp.SetSnapshot(snapshotStore, snapshotOptions),
 		baseapp.SetIAVLCacheSize(cast.ToInt(appOpts.Get(FlagIAVLCacheSize))),
 		baseapp.SetIAVLDisableFastNode(cast.ToBool(appOpts.Get(FlagDisableIAVLFastNode))),
+		baseapp.SetSpeedups(speedupsMode(appOpts)),
 		baseapp.SetParallelCommit(boolDefaultTrue(appOpts, FlagParallelCommit)),
 		baseapp.SetAsyncPruning(boolDefaultTrue(appOpts, FlagAsyncPruning)),
 		baseapp.SetDeferredPersistence(deferredPersistenceOpts(appOpts)),
@@ -593,14 +595,28 @@ func boolDefaultTrue(appOpts types.AppOptions, key string) bool {
 	return cast.ToBool(v)
 }
 
+// speedupsMode reads performance.speedups; a missing key means "catchup".
+// An invalid value is passed through and rejected by baseapp.SetSpeedups;
+// Config.ValidateBasic reports it at startup.
+func speedupsMode(appOpts types.AppOptions) string {
+	mode := strings.ToLower(strings.TrimSpace(cast.ToString(appOpts.Get(FlagSpeedups))))
+	if mode == "" {
+		return baseapp.SpeedupsCatchUp
+	}
+	return mode
+}
+
 // deferredPersistenceOpts reads the deferred persistence mode and flush
-// interval; missing keys mean "sync" and 100 blocks.
+// interval; missing keys mean "sync" and 100 blocks. Speedups "off" turns it off.
 // A negative interval is passed through and rejected by the store; Config.ValidateBasic
 // reports it at startup.
 func deferredPersistenceOpts(appOpts types.AppOptions) (string, int64) {
 	mode := strings.ToLower(strings.TrimSpace(cast.ToString(appOpts.Get(FlagDeferredPersistence))))
 	if mode == "" {
 		mode = config.DefaultDeferredPersistence
+	}
+	if speedupsMode(appOpts) == baseapp.SpeedupsOff {
+		mode = rootmulti.DeferredOff
 	}
 	interval := cast.ToInt64(appOpts.Get(FlagDeferredFlushInterval))
 	if interval == 0 {

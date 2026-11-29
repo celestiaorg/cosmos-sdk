@@ -13,6 +13,7 @@ import (
 	tmproto "github.com/tendermint/tendermint/proto/tendermint/types"
 	tmtypes "github.com/tendermint/tendermint/types"
 
+	"github.com/cosmos/cosmos-sdk/baseapp"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/cosmos/cosmos-sdk/simapp/helpers"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -33,6 +34,7 @@ type celestiaDiffTrace struct {
 	end     abci.ResponseEndBlock
 	appHash []byte
 	query   string
+	caches  bool // execution caches on in this block (not compared)
 }
 
 // runCelestiaDiffChain runs a seeded chain that exercises out-of-gas txs at
@@ -40,9 +42,10 @@ type celestiaDiffTrace struct {
 // messages, param changes (also inside a discarded cache context), jailing,
 // undelegations and redelegations, with CheckTx before every DeliverTx and a
 // query reading validators and params concurrently with block execution.
-// The execution caches are set to `on`; all responses must be byte-identical
-// between the two settings.
-func runCelestiaDiffChain(t *testing.T, on bool, nBlocks int) (out []celestiaDiffTrace, oogInAnte, oogInMsg int) {
+// The execution caches are set to `on` and [performance] speedups to mode
+// ("catchup-host" flips the host catch-up signal every block); all responses
+// must be byte-identical between the settings.
+func runCelestiaDiffChain(t *testing.T, on bool, mode string, nBlocks int) (out []celestiaDiffTrace, oogInAnte, oogInMsg int) {
 	defer sdk.SetExecutionCaches(sdk.ExecutionCachesEnabled())
 	sdk.SetExecutionCaches(on)
 
@@ -59,6 +62,7 @@ func runCelestiaDiffChain(t *testing.T, on bool, nBlocks int) (out []celestiaDif
 	acc := authtypes.NewBaseAccount(addr, priv.PubKey(), 0, 0)
 	bal := banktypes.Balance{Address: addr.String(), Coins: sdk.NewCoins(sdk.NewCoin(sdk.DefaultBondDenom, sdk.NewInt(1_000_000_000_000_000)))}
 	app := celestiaSetupWithValSet(t, valSet, acc, bal)
+	baseapp.SetSpeedups(strings.TrimSuffix(mode, "-host"))(app.BaseApp)
 
 	ctx := app.BaseApp.NewContext(false, tmproto.Header{})
 	sp := app.StakingKeeper.GetParams(ctx)
@@ -116,6 +120,9 @@ func runCelestiaDiffChain(t *testing.T, on bool, nBlocks int) (out []celestiaDif
 			}
 		}
 		var tr celestiaDiffTrace
+		if mode == "catchup-host" {
+			app.SetCatchingUp(b%2 == 0)
+		}
 		tr.begin = app.BeginBlock(abci.RequestBeginBlock{Header: header, LastCommitInfo: abci.LastCommitInfo{Votes: votes}})
 
 		dctx := app.BaseApp.NewContext(false, header)
@@ -179,6 +186,7 @@ func runCelestiaDiffChain(t *testing.T, on bool, nBlocks int) (out []celestiaDif
 				fullGas = uint64(r.GasUsed)
 			}
 		}
+		tr.caches = sdk.ExecutionCachesEnabled()
 		tr.end = app.EndBlock(abci.RequestEndBlock{Height: h})
 		tr.query = <-queryDone + qparams
 		tr.appHash = app.Commit().Data
@@ -192,22 +200,34 @@ func runCelestiaDiffChain(t *testing.T, on bool, nBlocks int) (out []celestiaDif
 }
 
 // TestCelestiaExecCachesDifferential compares the full node-visible output of
-// a chain with [performance] execution-caches off and on.
+// a chain with [performance] execution-caches off and on, under each
+// [performance] speedups mode.
 func TestCelestiaExecCachesDifferential(t *testing.T) {
 	const n = 40
-	off, anteOff, msgOff := runCelestiaDiffChain(t, false, n)
-	on, anteOn, msgOn := runCelestiaDiffChain(t, true, n)
+	off, anteOff, msgOff := runCelestiaDiffChain(t, false, "off", n)
 	require.Positive(t, anteOff, "no tx ran out of gas in the ante handler")
 	require.Positive(t, msgOff, "no tx ran out of gas during message execution")
-	require.Equal(t, anteOff, anteOn)
-	require.Equal(t, msgOff, msgOn)
-	require.Len(t, on, n)
+	for _, mode := range []string{"always", "catchup", "catchup-host", "off"} {
+		on, anteOn, msgOn := runCelestiaDiffChain(t, true, mode, n)
+		require.Equal(t, anteOff, anteOn)
+		require.Equal(t, msgOff, msgOn)
+		require.Len(t, on, n)
+		celestiaRequireSameTraces(t, off, on, mode)
+	}
+}
+
+func celestiaRequireSameTraces(t *testing.T, off, on []celestiaDiffTrace, mode string) {
+	t.Helper()
 	for b := range off {
-		require.Equal(t, off[b].begin, on[b].begin, "BeginBlock differs at block %d", b)
-		require.Equal(t, off[b].check, on[b].check, "CheckTx differs at block %d", b)
-		require.Equal(t, off[b].deliver, on[b].deliver, "DeliverTx differs at block %d", b)
-		require.Equal(t, off[b].end, on[b].end, "EndBlock differs at block %d", b)
-		require.Equal(t, off[b].query, on[b].query, "query differs at block %d", b)
-		require.Equal(t, off[b].appHash, on[b].appHash, "app hash differs at block %d", b)
+		// genesis is in 2023, so the block-age rule says catching up throughout
+		want := mode == "always" || mode == "catchup" || (mode == "catchup-host" && b%2 == 0)
+		require.Equal(t, want, on[b].caches, "%s: caches at block %d", mode, b)
+		require.False(t, off[b].caches)
+		require.Equal(t, off[b].begin, on[b].begin, "%s: BeginBlock differs at block %d", mode, b)
+		require.Equal(t, off[b].check, on[b].check, "%s: CheckTx differs at block %d", mode, b)
+		require.Equal(t, off[b].deliver, on[b].deliver, "%s: DeliverTx differs at block %d", mode, b)
+		require.Equal(t, off[b].end, on[b].end, "%s: EndBlock differs at block %d", mode, b)
+		require.Equal(t, off[b].query, on[b].query, "%s: query differs at block %d", mode, b)
+		require.Equal(t, off[b].appHash, on[b].appHash, "%s: app hash differs at block %d", mode, b)
 	}
 }

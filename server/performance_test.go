@@ -62,3 +62,18 @@ func TestBoolDefaultTrue(t *testing.T) {
 	require.True(t, boolDefaultTrue(v, FlagParallelCommit))
 	require.True(t, boolDefaultTrue(v, FlagExecutionCaches), "a missing key means true")
 }
+
+func TestSpeedupsOptions(t *testing.T) {
+	v := viper.New()
+	require.Equal(t, "catchup", speedupsMode(v), "a missing key means catchup")
+	v.Set(FlagSpeedups, " Always ")
+	require.Equal(t, "always", speedupsMode(v))
+	mode, _, _ := deferredPersistenceOptions(v)
+	require.Equal(t, rootmulti.DeferredSync, mode)
+
+	// "off" also turns deferred persistence off.
+	v.Set(FlagSpeedups, "off")
+	v.Set(FlagDeferredPersistence, rootmulti.DeferredSync)
+	mode, _, _ = deferredPersistenceOptions(v)
+	require.Equal(t, rootmulti.DeferredOff, mode)
+}

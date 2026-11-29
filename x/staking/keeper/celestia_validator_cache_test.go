@@ -76,6 +76,8 @@ func TestCelestiaValidatorCache(t *testing.T) {
 	sdk.SetExecutionCaches(true)
 
 	app, ctx, _, addrVals := bootstrapValidatorTest(t, 1000, 20)
+	// the app's InitChain ran the catch-up gate; this test wants the caches on
+	sdk.SetExecutionCachesActive(true)
 	cdc := app.AppCodec()
 	store := ctx.KVStore(app.GetKey(types.StoreKey))
 
@@ -207,6 +209,7 @@ func TestCelestiaValidatorCache(t *testing.T) {
 func TestCelestiaHistoricalSortMatchesStock(t *testing.T) {
 	_, app, ctx := createTestInput(t)
 	r := app.StakingKeeper.PowerReduction(ctx)
+	sdk.SetExecutionCachesActive(true) // the app's InitChain ran the catch-up gate
 	for seed := 0; seed < 50; seed++ {
 		n := 1 + seed*3
 		vals := make([]types.Validator, n)

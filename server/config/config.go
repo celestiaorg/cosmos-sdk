@@ -255,6 +255,11 @@ type Config struct {
 
 // PerformanceConfig defines the [performance] section of app.toml.
 type PerformanceConfig struct {
+	// Speedups is "catchup" (default), "always" or "off": when
+	// signature-preverify, parallel-commit and execution-caches run. "off"
+	// also turns deferred persistence off.
+	Speedups string `mapstructure:"speedups"`
+
 	// SignaturePreverify verifies a block's secp256k1 signatures in parallel
 	// before DeliverTx and caches the valid ones.
 	SignaturePreverify bool `mapstructure:"signature-preverify"`
@@ -271,6 +276,9 @@ type PerformanceConfig struct {
 	// store read, so gas and results are unchanged.
 	ExecutionCaches bool `mapstructure:"execution-caches"`
 }
+
+// DefaultSpeedups is the default [performance] speedups mode.
+const DefaultSpeedups = "catchup"
 
 // MaxIAVLCacheSize caps iavl-cache-size, the per-store IAVL node cache. At a
 // few hundred bytes per node it is already tens of GB per store.
@@ -360,6 +368,7 @@ func DefaultConfig() *Config {
 			Streamers: []string{},
 		},
 		Performance: PerformanceConfig{
+			Speedups:              DefaultSpeedups,
 			SignaturePreverify:    true,
 			DeferredPersistence:   rootmulti.DeferredSync,
 			DeferredFlushInterval: rootmulti.DefaultDeferredFlushInterval,
@@ -393,6 +402,11 @@ func GetConfig(v *viper.Viper) (Config, error) {
 func (c Config) ValidateBasic() error {
 	if c.BaseConfig.MinGasPrices == "" {
 		return sdkerrors.ErrAppConfig.Wrap("set min gas price in app.toml or flag or env variable")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Performance.Speedups)) {
+	case "", "catchup", "always", "off":
+	default:
+		return sdkerrors.ErrAppConfig.Wrapf("invalid performance.speedups %q: want \"catchup\", \"always\" or \"off\"", c.Performance.Speedups)
 	}
 	if err := rootmulti.ValidateDeferredPersistence(c.Performance.DeferredPersistence, c.Performance.DeferredFlushInterval); err != nil {
 		return sdkerrors.ErrAppConfig.Wrap(err.Error())

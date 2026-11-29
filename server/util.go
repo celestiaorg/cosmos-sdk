@@ -467,6 +467,7 @@ func DefaultBaseappOptions(appOpts types.AppOptions) []func(*baseapp.BaseApp) {
 		// a read-only load must not write the fast-node index upgrade either
 		baseapp.SetIAVLDisableFastNode(cast.ToBool(appOpts.Get(FlagDisableIAVLFastNode)) || cast.ToBool(appOpts.Get(KeyReadOnlyLoad))),
 		baseapp.SetIAVLLazyLoading(cast.ToBool(appOpts.Get(FlagIAVLLazyLoading))),
+		baseapp.SetSpeedups(speedupsMode(appOpts)),
 		baseapp.SetSignaturePreverify(boolOrDefault(appOpts.Get(FlagSignaturePreverify), true)),
 		baseapp.SetStoreRepairAhead(!cast.ToBool(appOpts.Get(KeyReadOnlyLoad))),
 		baseapp.SetDeferredPersistence(deferredPersistenceOptions(appOpts)),
@@ -478,13 +479,13 @@ func DefaultBaseappOptions(appOpts types.AppOptions) []func(*baseapp.BaseApp) {
 // deferredPersistenceOptions reads [performance] deferred-persistence and
 // deferred-flush-interval (missing keys mean their defaults; the store
 // normalises the values, see rootmulti.NormalizeDeferredPersistence). Commands that
-// only read the DB (KeyReadOnlyLoad) never use deferred persistence.
+// only read the DB (KeyReadOnlyLoad) or speedups "off" never use deferred persistence.
 func deferredPersistenceOptions(appOpts types.AppOptions) (string, int64, uint64) {
 	mode := rootmulti.DeferredSync
 	if v := appOpts.Get(FlagDeferredPersistence); v != nil {
 		mode = cast.ToString(v)
 	}
-	if cast.ToBool(appOpts.Get(KeyReadOnlyLoad)) {
+	if cast.ToBool(appOpts.Get(KeyReadOnlyLoad)) || speedupsMode(appOpts) == baseapp.SpeedupsOff {
 		mode = rootmulti.DeferredOff
 	}
 	interval := int64(rootmulti.DefaultDeferredFlushInterval)
@@ -492,6 +493,17 @@ func deferredPersistenceOptions(appOpts types.AppOptions) (string, int64, uint64
 		interval = cast.ToInt64(v)
 	}
 	return mode, interval, cast.ToUint64(appOpts.Get(FlagStateSyncSnapshotInterval))
+}
+
+// speedupsMode reads [performance] speedups; a missing key means "catchup".
+// An invalid value is passed through and rejected by baseapp.SetSpeedups;
+// Config.ValidateBasic reports it at startup.
+func speedupsMode(appOpts types.AppOptions) string {
+	mode := strings.ToLower(strings.TrimSpace(cast.ToString(appOpts.Get(FlagSpeedups))))
+	if mode == "" {
+		return baseapp.SpeedupsCatchUp
+	}
+	return mode
 }
 
 // boolDefaultTrue reads a bool option that is on unless set to false.

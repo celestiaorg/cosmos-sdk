@@ -2,6 +2,7 @@ package baseapp
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/tendermint/tendermint/libs/log"
@@ -33,10 +34,11 @@ func TestSignaturePreverifyOptionControlsPath(t *testing.T) {
 	defer secp256k1.EnableSigCache(false)
 	for _, enabled := range []bool{true, false} {
 		decoder := func([]byte) (sdk.Tx, error) { return nil, nil }
-		app := NewBaseApp("preverify", log.NewNopLogger(), dbm.NewMemDB(), decoder, SetSignaturePreverify(enabled))
+		app := NewBaseApp("preverify", log.NewNopLogger(), dbm.NewMemDB(), decoder, SetSignaturePreverify(enabled), SetSpeedups(SpeedupsAlways))
 		require.NoError(t, app.LoadLatestVersion())
 		var got int
 		app.SetBatchSigPreverifier(func(_ sdk.Context, txs []sdk.Tx) { got = len(txs) })
+		app.beginSpeedups(1, time.Time{})
 		app.setDeliverState(tmproto.Header{Height: 1})
 		app.PrepareDeliverTxBatch([][]byte{{1}, {2}, {3}})
 		require.Equal(t, enabled, secp256k1.SigCacheEnabled())

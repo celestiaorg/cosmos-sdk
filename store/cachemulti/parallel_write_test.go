@@ -39,7 +39,7 @@ func runParallelWriteWorkload(t *testing.T, parallel bool, nStores, rounds int) 
 	for r := 0; r < rounds; r++ {
 		cms := NewFromKVStore(dbadapterStore(), parents, keysByName, nil, nil)
 		if parallel {
-			cms = WithParallelWrite(cms)
+			cms = WithParallelWrite(cms, func() bool { return true })
 		}
 		nested := cms.CacheMultiStore()
 		for _, branch := range []types.CacheMultiStore{nested, cms} {
@@ -96,7 +96,7 @@ func TestParallelWritePanicPropagates(t *testing.T) {
 	for i := range counts {
 		stores[types.NewKVStoreKey(fmt.Sprintf("c%d", i))] = countingWriteStore{n: &counts[i]}
 	}
-	cms := WithParallelWrite(Store{db: dbadapterStore().CacheWrap().(types.CacheKVStore), stores: stores})
+	cms := WithParallelWrite(Store{db: dbadapterStore().CacheWrap().(types.CacheKVStore), stores: stores}, func() bool { return true })
 	require.PanicsWithValue(t, "boom", cms.Write)
 	// Unlike the sequential path, the other stores are still written. A panic
 	// here means the parent store failed (I/O error) and the node halts either

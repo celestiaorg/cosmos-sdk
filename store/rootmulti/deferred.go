@@ -404,7 +404,7 @@ func (rs *Store) commitDeferred() types.CommitID {
 
 	// soft commits: hashes computed, nothing written
 	skipped := rs.skippedChangesetStores(version)
-	rs.lastCommitInfo = commitStores(version, rs.stores, rs.removalMap, rs.parallelCommit)
+	rs.lastCommitInfo = commitStores(version, rs.stores, rs.removalMap, rs.useParallel())
 	recordSkippedStores(skipped)
 
 	leave := rs.deferred.notCatchingUp

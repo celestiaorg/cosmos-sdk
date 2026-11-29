@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	dbm "github.com/cosmos/cosmos-db"
@@ -81,6 +82,7 @@ type Store struct {
 	metrics           metrics.StoreMetrics
 	commitHeader      cmtproto.Header
 	parallelCommit    bool            // see SetParallelCommit
+	parallelIdle      atomic.Bool     // see SetParallelCommitActive
 	loadedStores      []io.Closer     // stores opened by the running loadVersion
 	celestiaDeferred  *deferredDriver // see SetDeferredPersistence
 	// celestiaMarkerDeferred is true while the persisted marker says deferred.
@@ -540,7 +542,7 @@ func (rs *Store) Commit() types.CommitID {
 		rs.logger.Debug("commit header and version mismatch", "header_height", rs.commitHeader.Height, "version", version)
 	}
 
-	rs.lastCommitInfo = commitStores(version, rs.stores, rs.removalMap, rs.parallelCommit)
+	rs.lastCommitInfo = commitStores(version, rs.stores, rs.removalMap, rs.useParallel())
 	rs.lastCommitInfo.Timestamp = rs.commitHeader.Time
 	rs.recordCommit(version, true) // before the commit info makes version the loaded one
 	defer rs.flushMetadata(rs.db, version, rs.lastCommitInfo)
@@ -588,7 +590,7 @@ func (rs *Store) WorkingHash() []byte {
 			wantHash = append(wantHash, key)
 		}
 	}
-	hashes := workingHashes(rs.stores, wantHash, rs.parallelCommit)
+	hashes := workingHashes(rs.stores, wantHash, rs.useParallel())
 	for i, key := range wantHash {
 		si := types.StoreInfo{
 			Name: key.Name(),
@@ -633,7 +635,7 @@ func (rs *Store) CacheMultiStore() types.CacheMultiStore {
 	}
 	cms := cachemulti.NewStore(rs.db, stores, rs.keysByName, rs.traceWriter, rs.getTracingContext())
 	if rs.parallelCommit && !listening {
-		cms = cachemulti.WithParallelWrite(cms)
+		cms = cachemulti.WithParallelWrite(cms, rs.useParallel)
 	}
 	return cms
 }

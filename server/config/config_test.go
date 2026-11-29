@@ -270,3 +270,33 @@ func TestEnableSubspaceQueriesKey(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, got.EnableSubspaceQueries)
 }
+
+func TestSpeedupsKey(t *testing.T) {
+	cfg := DefaultConfig()
+	file := filepath.Join(t.TempDir(), "app.toml")
+	WriteConfigFile(file, cfg)
+	bz, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.Contains(t, string(bz), "\nspeedups = \"catchup\"\n")
+
+	for _, mode := range []string{"always", "off"} {
+		cfg.Performance.Speedups = mode
+		WriteConfigFile(file, cfg)
+		v := viper.New()
+		v.SetConfigFile(file)
+		require.NoError(t, v.ReadInConfig())
+		require.Equal(t, mode, v.GetString("performance.speedups"))
+		got, err := GetConfig(v)
+		require.NoError(t, err)
+		require.Equal(t, mode, got.Performance.Speedups)
+	}
+
+	// An app.toml without the key reads as "catchup".
+	require.NoError(t, os.WriteFile(file, []byte("[performance]\nparallel-commit = true\n"), 0o600))
+	v := viper.New()
+	v.SetConfigFile(file)
+	require.NoError(t, v.ReadInConfig())
+	got, err := GetConfig(v)
+	require.NoError(t, err)
+	require.Equal(t, "catchup", got.Performance.Speedups)
+}

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
@@ -83,6 +84,7 @@ type Store struct {
 	// allowPendingRollback allows loading a DB with a pending rollback.
 	allowPendingRollback bool
 	parallelCommit       bool            // see SetParallelCommit
+	parallelIdle         atomic.Bool     // see SetParallelCommitActive
 	asyncPruning         bool            // see SetAsyncPruning
 	celestiaDeferred     *deferredDriver // see SetDeferredPersistence
 	snapshotInterval     uint64
@@ -578,7 +580,7 @@ func (rs *Store) Commit() types.CommitID {
 		rs.logger.Debug("commit header and version mismatch", "header_height", rs.commitHeader.Height, "version", version)
 	}
 
-	newCommitInfo := commitStores(version, rs.stores, rs.removalMap, rs.parallelCommit)
+	newCommitInfo := commitStores(version, rs.stores, rs.removalMap, rs.useParallel())
 	newCommitInfo.Timestamp = rs.commitHeader.Time
 
 	rs.setLastCommitInfo(newCommitInfo)
@@ -629,7 +631,7 @@ func (rs *Store) WorkingHash() []byte {
 			wantHash = append(wantHash, key)
 		}
 	}
-	hashes := workingHashes(rs.stores, wantHash, rs.parallelCommit)
+	hashes := workingHashes(rs.stores, wantHash, rs.useParallel())
 	for i, key := range wantHash {
 		si := types.StoreInfo{
 			Name: key.Name(),
@@ -674,7 +676,7 @@ func (rs *Store) CacheMultiStore() types.CacheMultiStore {
 	}
 	cms := cachemulti.NewStore(rs.db, stores, rs.keysByName, rs.traceWriter, rs.getTracingContext())
 	if rs.parallelCommit && !listening {
-		cms = cachemulti.WithParallelWrite(cms)
+		cms = cachemulti.WithParallelWrite(cms, rs.useParallel)
 	}
 	return cms
 }

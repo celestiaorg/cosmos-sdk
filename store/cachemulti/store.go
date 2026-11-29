@@ -39,7 +39,7 @@ type Store struct {
 	traceWriter  io.Writer
 	traceContext types.TraceContext
 
-	parallelWrite bool // see WithParallelWrite
+	parallelWrite func() bool // see WithParallelWrite
 }
 
 var _ types.CacheMultiStore = Store{}
@@ -119,7 +119,7 @@ func (cms Store) Write() {
 	cms.db.Write()
 	cms.mu.Lock()
 	defer cms.mu.Unlock()
-	if cms.parallelWrite && !cms.TracingEnabled() && len(cms.stores) > 1 {
+	if cms.parallelWrite != nil && !cms.TracingEnabled() && cms.parallelWrite() && len(cms.stores) > 1 {
 		cms.writeParallelLocked()
 		return
 	}

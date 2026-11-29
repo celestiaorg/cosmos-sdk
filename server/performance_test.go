@@ -45,3 +45,27 @@ func TestDeferredPersistenceConfigValidation(t *testing.T) {
 	cfg.Performance.DeferredFlushInterval = -1
 	require.ErrorContains(t, cfg.ValidateBasic(), "deferred-flush-interval")
 }
+
+func TestSpeedupsOpts(t *testing.T) {
+	v := viper.New()
+	require.Equal(t, "catchup", speedupsMode(v), "a missing key means catchup")
+	v.Set(FlagSpeedups, " Always ")
+	require.Equal(t, "always", speedupsMode(v))
+	mode, _ := deferredPersistenceOpts(v)
+	require.Equal(t, "sync", mode)
+
+	// "off" also turns deferred persistence off, whatever its key says.
+	v.Set(FlagSpeedups, "off")
+	v.Set(FlagDeferredPersistence, "always")
+	mode, _ = deferredPersistenceOpts(v)
+	require.Equal(t, "off", mode)
+
+	cfg := config.DefaultConfig()
+	require.Equal(t, "catchup", cfg.Performance.Speedups)
+	for _, ok := range []string{"", "catchup", "ALWAYS", "off"} {
+		cfg.Performance.Speedups = ok
+		require.NoError(t, cfg.ValidateBasic(), ok)
+	}
+	cfg.Performance.Speedups = "fast"
+	require.ErrorContains(t, cfg.ValidateBasic(), "performance.speedups")
+}

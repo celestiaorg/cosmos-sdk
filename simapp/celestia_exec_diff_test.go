@@ -18,6 +18,7 @@ import (
 
 	sdkmath "cosmossdk.io/math"
 
+	"github.com/cosmos/cosmos-sdk/baseapp"
 	cryptocodec "github.com/cosmos/cosmos-sdk/crypto/codec"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
@@ -33,18 +34,19 @@ import (
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 )
 
-// Differential test for the [performance] execution-caches option. The same
-// block sequence runs in two child processes (so no cache state is shared):
-// caches off and caches on. Every FinalizeBlock and CheckTx response must be
-// identical.
+// Differential test for the [performance] execution-caches and speedups
+// options. The same block sequence runs in child processes (so no cache state
+// is shared): caches off, then caches on under each speedups mode, including a
+// host catch-up signal that flips every block. Every FinalizeBlock and CheckTx
+// response must be identical.
 
 const (
 	celestiaDiffOutEnv  = "CELESTIA_EXEC_DIFF_OUT"
-	celestiaDiffModeEnv = "CELESTIA_EXEC_DIFF_MODE" // off or on
+	celestiaDiffModeEnv = "CELESTIA_EXEC_DIFF_MODE" // off, always, catchup, catchup-host or speedups-off
 )
 
 type celestiaDiffRun struct {
-	Caches                 bool                          // execution caches
+	Caches                 []bool                        // execution caches on, per block
 	Blocks                 []*abci.ResponseFinalizeBlock `json:"-"`
 	CheckTxs               []*abci.ResponseCheckTx       `json:"-"`
 	RawBlocks, RawCheckTxs [][]byte                      // protobuf encodings (abci oneofs do not JSON-decode)
@@ -58,10 +60,7 @@ func TestCelestiaExecCachesDifferential(t *testing.T) {
 		t.Skip("spawns child processes")
 	}
 	off := celestiaRunDiffChild(t, "off")
-	on := celestiaRunDiffChild(t, "on")
-
-	require.False(t, off.Caches)
-	require.True(t, on.Caches)
+	require.NotContains(t, off.Caches, true)
 
 	// sanity: the workload hits out-of-gas, failing and passing txs, param updates and jailing
 	codes := map[uint32]int{}
@@ -90,11 +89,19 @@ func TestCelestiaExecCachesDifferential(t *testing.T) {
 	require.Greater(t, jailed, 0, "no validator was slashed for downtime")
 	require.Equal(t, 2, passed, "the staking and slashing MsgUpdateParams proposals did not both pass")
 
-	require.Equal(t, len(off.Blocks), len(on.Blocks))
-	for i := range off.Blocks {
-		require.Equal(t, off.Blocks[i], on.Blocks[i], "block %d differs (caches on)", i)
+	for _, mode := range []string{"always", "catchup", "catchup-host", "speedups-off"} {
+		on := celestiaRunDiffChild(t, mode)
+		for i, c := range on.Caches {
+			// genesis is in 2023, so the block-age rule says catching up throughout
+			want := mode != "speedups-off" && (mode != "catchup-host" || i%2 == 1)
+			require.Equal(t, want, c, "%s: caches at height %d", mode, i+1)
+		}
+		require.Equal(t, len(off.Blocks), len(on.Blocks))
+		for i := range off.Blocks {
+			require.Equal(t, off.Blocks[i], on.Blocks[i], "block %d differs (%s)", i, mode)
+		}
+		require.Equal(t, off.CheckTxs, on.CheckTxs, "CheckTx responses differ (%s)", mode)
 	}
-	require.Equal(t, off.CheckTxs, on.CheckTxs, "CheckTx responses differ (caches on)")
 
 }
 
@@ -131,6 +138,8 @@ func TestCelestiaExecCachesDifferentialChild(t *testing.T) {
 	}
 	mode := os.Getenv(celestiaDiffModeEnv)
 	sdk.SetExecutionCaches(mode != "off")
+	speedups := map[string]string{"off": "off", "always": "always", "catchup": "catchup", "catchup-host": "catchup", "speedups-off": "off"}[mode]
+	require.NotEmpty(t, speedups, "unknown mode %q", mode)
 
 	const (
 		numVals   = 5
@@ -169,6 +178,7 @@ func TestCelestiaExecCachesDifferentialChild(t *testing.T) {
 	}
 
 	app, genesis := setup(true, 0) // crisis invariants off: the genesis built here skips distribution records
+	baseapp.SetSpeedups(speedups)(app.BaseApp)
 	cdc := app.AppCodec()
 	genesis, err := simtestutil.GenesisStateWithValSet(cdc, genesis, valSet, genAccs, balances...)
 	require.NoError(t, err)
@@ -216,7 +226,7 @@ func TestCelestiaExecCachesDifferentialChild(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	run := &celestiaDiffRun{Caches: sdk.ExecutionCachesEnabled()}
+	run := &celestiaDiffRun{}
 
 	// Concurrent readers, as on a validator at the tip: gRPC-style queries on
 	// the last committed state. (Concurrent CheckTx is left out: it trips a
@@ -353,6 +363,9 @@ func TestCelestiaExecCachesDifferentialChild(t *testing.T) {
 			}
 			votes = append(votes, abci.VoteInfo{Validator: abci.Validator{Address: v.Address, Power: v.VotingPower}, BlockIdFlag: flag})
 		}
+		if mode == "catchup-host" {
+			app.SetCatchingUp(h%2 == 0)
+		}
 		res, err := app.FinalizeBlock(&abci.RequestFinalizeBlock{
 			Height:            h,
 			Time:              genesisTime.Add(time.Duration(h) * time.Second),
@@ -361,6 +374,7 @@ func TestCelestiaExecCachesDifferentialChild(t *testing.T) {
 			ProposerAddress:   valSet.Validators[int(h)%numVals].Address,
 		})
 		require.NoError(t, err)
+		run.Caches = append(run.Caches, sdk.ExecutionCachesEnabled())
 		commitMu.Lock()
 		_, err = app.Commit()
 		commitMu.Unlock()

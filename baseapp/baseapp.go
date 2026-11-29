@@ -193,6 +193,9 @@ type BaseApp struct {
 	//
 	// SAFETY: it's safe to do if validators validate the total gas wanted in the `ProcessProposal`, which is the case in the default handler.
 	disableBlockGasMeter bool
+
+	// speedups turns the catch-up speedups on or off at each block start.
+	speedups *catchUpGate
 }
 
 // NewBaseApp returns a reference to an initialized BaseApp. It accepts a
@@ -202,6 +205,7 @@ func NewBaseApp(
 	name string, logger log.Logger, db dbm.DB, txDecoder sdk.TxDecoder, options ...func(*BaseApp),
 ) *BaseApp {
 	app := &BaseApp{
+		speedups:          &catchUpGate{},
 		logger:            logger,
 		name:              name,
 		db:                db,

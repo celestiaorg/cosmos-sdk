@@ -203,6 +203,9 @@ type Config struct {
 // PerformanceConfig holds speedups that never change the app hash, events or
 // gas. Each can be turned off if it causes operational issues.
 type PerformanceConfig struct {
+	// Speedups is "catchup" (default), "always" or "off": when execution-caches
+	// and parallel-commit run. "off" also turns deferred persistence off.
+	Speedups string `mapstructure:"speedups"`
 	// ExecutionCaches caches decoded validators and params during execution.
 	ExecutionCaches bool `mapstructure:"execution-caches"`
 	// ParallelCommit writes, hashes and commits the stores concurrently.
@@ -217,6 +220,7 @@ type PerformanceConfig struct {
 
 // Defaults for the deferred persistence options.
 const (
+	DefaultSpeedups              = "catchup"
 	DefaultDeferredPersistence   = "sync"
 	DefaultDeferredFlushInterval = 100
 )
@@ -291,6 +295,7 @@ func DefaultConfig() *Config {
 			MaxTxs: -1,
 		},
 		Performance: PerformanceConfig{
+			Speedups:              DefaultSpeedups,
 			ExecutionCaches:       true,
 			ParallelCommit:        true,
 			AsyncPruning:          true,
@@ -313,6 +318,11 @@ func GetConfig(v *viper.Viper) (Config, error) {
 func (c Config) ValidateBasic() error {
 	if c.BaseConfig.MinGasPrices == "" {
 		return sdkerrors.ErrAppConfig.Wrap("set min gas price in app.toml or flag or env variable")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Performance.Speedups)) {
+	case "", "catchup", "always", "off":
+	default:
+		return sdkerrors.ErrAppConfig.Wrapf("invalid performance.speedups %q: want \"catchup\", \"always\" or \"off\"", c.Performance.Speedups)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Performance.DeferredPersistence)) {
 	case "", "sync", "always", "off":

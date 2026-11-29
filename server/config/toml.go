@@ -251,8 +251,14 @@ max-txs = {{ .Mempool.MaxTxs }}
 ###                         Performance                                     ###
 ###############################################################################
 
-# Speedups that never change the app hash, events or gas. A missing key means true.
+# Speedups that never change the app hash, events or gas. A missing bool key means true.
 [performance]
+
+# When execution-caches and parallel-commit run: "catchup" (default) only while
+# the node is catching up (a block over 10 minutes old, until blocks are under
+# a minute old, or the host's sync signal), "always", or "off". "off" also
+# turns deferred-persistence off. The keys below turn each speedup off.
+speedups = "{{ .Performance.Speedups }}"
 
 # Cache decoded validators and params during block execution.
 execution-caches = {{ .Performance.ExecutionCaches }}
@@ -260,7 +266,8 @@ execution-caches = {{ .Performance.ExecutionCaches }}
 # Write, hash and commit the stores in parallel.
 parallel-commit = {{ .Performance.ParallelCommit }}
 
-# Prune old IAVL versions in the background instead of inside Commit.
+# Prune old IAVL versions in the background instead of inside Commit. Not
+# gated by speedups: it only changes when pruning runs.
 async-pruning = {{ .Performance.AsyncPruning }}
 
 # When IAVL nodes are written: "sync" keeps them in memory while the node is

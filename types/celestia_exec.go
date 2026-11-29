@@ -16,8 +16,15 @@ var executionCachesOff atomic.Bool
 // change gas, events or results; the switch is there in case one misbehaves.
 func SetExecutionCaches(on bool) { executionCachesOff.Store(!on) }
 
-// ExecutionCachesEnabled reports whether the execution caches are on.
-func ExecutionCachesEnabled() bool { return !executionCachesOff.Load() }
+// executionCachesIdle pauses the caches between blocks; see SetExecutionCachesActive.
+var executionCachesIdle atomic.Bool
+
+// SetExecutionCachesActive turns the caches on or off for the next block
+// without changing the execution-caches setting. Call it only between blocks.
+func SetExecutionCachesActive(active bool) { executionCachesIdle.Store(!active) }
+
+// ExecutionCachesEnabled reports whether the execution caches are set and active.
+func ExecutionCachesEnabled() bool { return !executionCachesOff.Load() && !executionCachesIdle.Load() }
 
 // CelestiaDecodeMemo memoizes the decode of a single store value (e.g. a
 // module's params). The caller always does the store read itself, so gas is

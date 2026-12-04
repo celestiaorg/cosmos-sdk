@@ -8,6 +8,7 @@ import (
 
 	storetypes "cosmossdk.io/store/types"
 
+	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	"github.com/cosmos/cosmos-sdk/crypto/types/multisig"
 	"github.com/cosmos/cosmos-sdk/testutil/testdata"
@@ -174,6 +175,67 @@ func TestConsumeGasForTxSize(t *testing.T) {
 			// require that antehandler passes and does not underestimate decorator cost
 			require.Nil(t, err, "ConsumeTxSizeGasDecorator returned error: %v", err)
 			require.True(t, consumedSimGas >= expectedGas, "Simulate mode underestimates gas on AnteDecorator. Simulated cost: %d, expected cost: %d", consumedSimGas, expectedGas)
+		})
+	}
+}
+
+// TestConsumeGasForTxSizeMlDsa65 checks that simulation does not underestimate
+// the size gas of an ML-DSA-65 signature, which is much larger than a
+// secp256k1 signature.
+func TestConsumeGasForTxSizeMlDsa65(t *testing.T) {
+	testCases := []struct {
+		name string
+		// pubKeyOnChain stores the pubkey on the account before simulation.
+		pubKeyOnChain bool
+	}{
+		{"pubkey in signer info", false},
+		{"pubkey on account", true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			suite := SetupTestSuite(t, true)
+			priv, err := mldsa65.GenPrivKey()
+			require.NoError(t, err)
+			addr := sdk.AccAddress(priv.PubKey().Address())
+
+			cgtsd := ante.NewConsumeGasForTxSizeDecorator(suite.accountKeeper)
+			antehandler := sdk.ChainAnteDecorators(cgtsd)
+
+			suite.txBuilder = suite.clientCtx.TxConfig.NewTxBuilder()
+			require.NoError(t, suite.txBuilder.SetMsgs(testdata.NewTestMsg(addr)))
+			suite.txBuilder.SetFeeAmount(testdata.NewTestFeeAmount())
+			suite.txBuilder.SetGasLimit(testdata.NewTestGasLimit())
+
+			tx, err := suite.CreateTestTx(suite.ctx, []cryptotypes.PrivKey{&priv}, []uint64{0}, []uint64{0}, suite.ctx.ChainID(), signing.SignMode_SIGN_MODE_DIRECT)
+			require.NoError(t, err)
+			txBytes, err := suite.clientCtx.TxConfig.TxEncoder()(tx)
+			require.NoError(t, err)
+
+			params := suite.accountKeeper.GetParams(suite.ctx)
+			expectedGas := storetypes.Gas(len(txBytes)) * params.TxSizeCostPerByte
+
+			simSig := signing.SignatureV2{PubKey: priv.PubKey(), Data: &signing.SingleSignatureData{SignMode: signing.SignMode_SIGN_MODE_DIRECT}}
+			if tc.pubKeyOnChain {
+				acc := suite.accountKeeper.NewAccountWithAddress(suite.ctx, addr)
+				require.NoError(t, acc.SetPubKey(priv.PubKey()))
+				suite.accountKeeper.SetAccount(suite.ctx, acc)
+				simSig.PubKey = nil
+			}
+			txBuilder, err := suite.clientCtx.TxConfig.WrapTxBuilder(tx)
+			require.NoError(t, err)
+			require.NoError(t, txBuilder.SetSignatures(simSig))
+			simTx := txBuilder.GetTx()
+			simTxBytes, err := suite.clientCtx.TxConfig.TxEncoder()(simTx)
+			require.NoError(t, err)
+			require.Less(t, len(simTxBytes), len(txBytes))
+
+			ctx := suite.ctx.WithTxBytes(simTxBytes)
+			before := ctx.GasMeter().GasConsumed()
+			ctx, err = antehandler(ctx, simTx, true)
+			require.NoError(t, err)
+			consumedSimGas := ctx.GasMeter().GasConsumed() - before
+			require.GreaterOrEqual(t, consumedSimGas, expectedGas, "simulation underestimates ML-DSA-65 tx size gas")
 		})
 	}
 }

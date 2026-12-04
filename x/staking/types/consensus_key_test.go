@@ -8,7 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/x/staking/types"
 )
 
@@ -143,6 +145,27 @@ func TestValidateConsensusPubKeyRejectsWeakKeys(t *testing.T) {
 // decision, not this function's.
 func TestValidateConsensusPubKeyIgnoresOtherKeyTypes(t *testing.T) {
 	require.NoError(t, types.ValidateConsensusPubKey(secp256k1.GenPrivKey().PubKey()))
+}
+
+// TestValidateConsensusPubKeyMlDsa65 covers the length check that has to run
+// before Address, which panics on a key of the wrong size.
+func TestValidateConsensusPubKeyMlDsa65(t *testing.T) {
+	priv, err := mldsa65.GenPrivKey()
+	require.NoError(t, err)
+	key := priv.PubKey().Bytes()
+	require.NoError(t, types.ValidateConsensusPubKey(priv.PubKey()))
+
+	for name, bz := range map[string][]byte{
+		"nil":       nil,
+		"truncated": key[:len(key)-1],
+		"oversized": append(append([]byte{}, key...), 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			pk := &mldsa65.PubKey{Key: bz}
+			require.ErrorIs(t, types.ValidateConsensusPubKey(pk), sdkerrors.ErrInvalidPubKey)
+			require.Panics(t, func() { pk.Address() })
+		})
+	}
 }
 
 func mustCompressed(t *testing.T, b []byte) *curve.CompressedEdwardsY {

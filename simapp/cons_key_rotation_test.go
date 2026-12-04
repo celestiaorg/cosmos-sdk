@@ -9,6 +9,7 @@ import (
 	abci "github.com/cometbft/cometbft/abci/types"
 	cmtcrypto "github.com/cometbft/cometbft/crypto"
 	cmted25519 "github.com/cometbft/cometbft/crypto/ed25519"
+	cryptoenc "github.com/cometbft/cometbft/crypto/encoding"
 	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	cmttypes "github.com/cometbft/cometbft/types"
@@ -167,6 +168,7 @@ func (c *consChain) block(txs ...[]byte) *abci.ResponseFinalizeBlock {
 	require.NoError(c.t, err)
 	_, err = c.app.Commit()
 	require.NoError(c.t, err)
+	slashed := len(c.evidence) > 0
 	c.evidence = nil
 
 	c.lastCommit = c.commit(height)
@@ -177,8 +179,36 @@ func (c *consChain) block(txs ...[]byte) *abci.ResponseFinalizeBlock {
 	require.NoError(c.t, next.UpdateWithChangeSet(updates), "celestia-core rejected the updates of height %d: %v", height, res.ValidatorUpdates)
 	next.IncrementProposerPriority(1)
 	c.vals, c.nextVals = c.nextVals, next
+	c.requireHistoricalInfo(height, !slashed)
 
 	return res
+}
+
+// requireHistoricalInfo checks that the staking snapshot taken at height
+// describes the validator set that signs height+1, as its consumers assume.
+// Evidence is slashed before the snapshot is taken but reaches the consensus
+// engine a block later, so for such a block only the keys are compared.
+func (c *consChain) requireHistoricalInfo(height int64, comparePower bool) {
+	c.t.Helper()
+
+	info, err := c.app.StakingKeeper.GetHistoricalInfo(c.ctx(), height)
+	require.NoError(c.t, err)
+	vals := make([]*cmttypes.Validator, len(info.Valset))
+	for i, val := range info.Valset {
+		pk, err := val.CmtConsPublicKey()
+		require.NoError(c.t, err)
+		cmtPk, err := cryptoenc.PubKeyFromProto(pk)
+		require.NoError(c.t, err)
+		vals[i] = cmttypes.NewValidator(cmtPk, val.ConsensusPower(sdk.DefaultPowerReduction))
+	}
+	require.Len(c.t, vals, c.vals.Size())
+	for _, val := range vals {
+		require.True(c.t, c.vals.HasAddress(val.Address), "historical info at height %d names a key that does not sign height %d", height, height+1)
+	}
+	if comparePower {
+		require.Equal(c.t, c.vals.Hash(), cmttypes.NewValidatorSet(vals).Hash(),
+			"historical info at height %d does not match the validator set of height %d", height, height+1)
+	}
 }
 
 // commit signs a precommit for height with every validator of the current set

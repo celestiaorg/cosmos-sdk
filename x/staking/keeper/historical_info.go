@@ -6,6 +6,7 @@ import (
 
 	storetypes "cosmossdk.io/store/types"
 
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/staking/types"
 )
@@ -120,6 +121,31 @@ func (k Keeper) TrackHistoricalInfo(ctx context.Context) error {
 	lastVals, err := k.GetLastValidators(ctx)
 	if err != nil {
 		return err
+	}
+
+	// The consensus engine already signs with the new key of a rotation that
+	// has yet to apply here, so the snapshot names that key too.
+	pendingRotations, err := k.PendingConsKeyRotations(ctx)
+	if err != nil {
+		return err
+	}
+	for i, val := range lastVals {
+		if len(pendingRotations) == 0 {
+			break
+		}
+		valAddr, err := k.validatorAddressCodec.StringToBytes(val.GetOperator())
+		if err != nil {
+			return err
+		}
+		rotation, ok := pendingRotations[string(valAddr)]
+		if !ok {
+			continue
+		}
+		pkAny, err := codectypes.NewAnyWithValue(rotation.NewPubKey)
+		if err != nil {
+			return err
+		}
+		lastVals[i].ConsensusPubkey = pkAny
 	}
 
 	historicalEntry := types.NewHistoricalInfo(sdkCtx.BlockHeader(), types.Validators{Validators: lastVals, ValidatorCodec: k.validatorAddressCodec}, k.PowerReduction(ctx))

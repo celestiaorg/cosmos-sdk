@@ -37,12 +37,18 @@ var DefaultMinCommissionRate = math.LegacyZeroDec()
 // MaxCommissionRate is set to 60%
 var MaxCommissionRate = math.LegacyNewDecWithPrec(60, 2)
 
+// DefaultKeyRotationFeeAmount is the default amount charged to rotate a
+// validator's consensus key. The fee denom is always the bond denom.
+var DefaultKeyRotationFeeAmount = math.NewInt(1000000)
+
 // NewParams creates a new Params instance
 func NewParams(
 	unbondingTime time.Duration,
 	maxValidators, maxEntries, historicalEntries uint32,
 	bondDenom string,
-	minCommissionRate math.LegacyDec) Params {
+	minCommissionRate math.LegacyDec,
+	keyRotationFee sdk.Coin,
+) Params {
 	return Params{
 		UnbondingTime:     unbondingTime,
 		MaxValidators:     maxValidators,
@@ -50,6 +56,7 @@ func NewParams(
 		HistoricalEntries: historicalEntries,
 		BondDenom:         bondDenom,
 		MinCommissionRate: minCommissionRate,
+		KeyRotationFee:    keyRotationFee,
 	}
 }
 
@@ -62,6 +69,7 @@ func DefaultParams() Params {
 		DefaultHistoricalEntries,
 		sdk.DefaultBondDenom,
 		DefaultMinCommissionRate,
+		sdk.NewCoin(sdk.DefaultBondDenom, DefaultKeyRotationFeeAmount),
 	)
 }
 
@@ -109,6 +117,16 @@ func (p Params) Validate() error {
 
 	if err := validateHistoricalEntries(p.HistoricalEntries); err != nil {
 		return err
+	}
+
+	if err := validateKeyRotationFee(p.KeyRotationFee); err != nil {
+		return err
+	}
+
+	// The fee is charged in this denom, so a validator can only pay it if it
+	// matches the staking denom they already hold.
+	if p.KeyRotationFee.Denom != p.BondDenom {
+		return fmt.Errorf("key rotation fee denom %q must match bond denom %q", p.KeyRotationFee.Denom, p.BondDenom)
 	}
 
 	return nil
@@ -206,6 +224,25 @@ func validateMinCommissionRate(i interface{}) error {
 	}
 	if v.GT(math.LegacyOneDec()) {
 		return fmt.Errorf("minimum commission rate cannot be greater than 100%%: %s", v)
+	}
+
+	return nil
+}
+
+func validateKeyRotationFee(i any) error {
+	v, ok := i.(sdk.Coin)
+	if !ok {
+		return fmt.Errorf("invalid parameter type: %T", i)
+	}
+
+	if v.IsNil() {
+		return fmt.Errorf("key rotation fee cannot be nil: %s", v)
+	}
+	if err := v.Validate(); err != nil {
+		return err
+	}
+	if !v.IsPositive() {
+		return fmt.Errorf("key rotation fee must be positive: %s", v)
 	}
 
 	return nil

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang/mock/gomock"
+
 	"github.com/cosmos/gogoproto/proto"
 	gogotypes "github.com/cosmos/gogoproto/types"
 
@@ -962,4 +964,306 @@ func (s *KeeperTestSuite) TestPruneMaturedConsKeyRotations() {
 			}
 		})
 	}
+}
+
+func (s *KeeperTestSuite) TestPendingConsKeyRotations() {
+	require := s.Require()
+
+	s.T().Run("empty queue returns empty map", func(t *testing.T) {
+		s.SetupTest()
+
+		got, err := s.stakingKeeper.PendingConsKeyRotations(s.ctx)
+		require.NoError(err)
+		require.Empty(got)
+	})
+
+	s.T().Run("entry in flight is returned keyed by valAddr", func(t *testing.T) {
+		s.SetupTest()
+
+		oldPk := ed25519.GenPrivKey().PubKey()
+		newPk := ed25519.GenPrivKey().PubKey()
+		_, valAddr := s.bondedValidator(oldPk)
+
+		s.ctx = s.ctx.WithBlockHeight(100)
+		require.NoError(s.stakingKeeper.SetConsKeyRotation(s.ctx, valAddr, oldPk, newPk))
+
+		got, err := s.stakingKeeper.PendingConsKeyRotations(s.ctx)
+		require.NoError(err)
+		require.Len(got, 1)
+		rotation, ok := got[string(valAddr)]
+		require.True(ok)
+		require.True(rotation.NewPubKey.Equals(newPk))
+		require.Equal(100+stakingtypes.ConsensusUpdateDelay, rotation.ApplyHeight)
+	})
+
+	s.T().Run("drained entry is no longer returned", func(t *testing.T) {
+		s.SetupTest()
+
+		oldPk := ed25519.GenPrivKey().PubKey()
+		newPk := ed25519.GenPrivKey().PubKey()
+		_, valAddr := s.bondedValidator(oldPk)
+
+		s.ctx = s.ctx.WithBlockHeight(100)
+		require.NoError(s.stakingKeeper.SetConsKeyRotation(s.ctx, valAddr, oldPk, newPk))
+
+		s.ctx = s.ctx.WithBlockHeight(100 + stakingtypes.ConsensusUpdateDelay)
+		require.NoError(s.stakingKeeper.ApplyConsKeyRotations(s.ctx))
+
+		got, err := s.stakingKeeper.PendingConsKeyRotations(s.ctx)
+		require.NoError(err)
+		require.Empty(got)
+	})
+}
+
+func (s *KeeperTestSuite) TestPrepareConsKeyRotationsForZeroHeightExport() {
+	require := s.Require()
+	s.SetupTest()
+
+	oldPk := ed25519.GenPrivKey().PubKey()
+	newPk := ed25519.GenPrivKey().PubKey()
+	_, valAddr := s.bondedValidator(oldPk)
+
+	s.ctx = s.ctx.WithBlockHeight(100)
+	maturity := s.ctx.BlockTime().Add(stakingtypes.DefaultUnbondingTime)
+	originalApplyHeight := s.ctx.BlockHeight() + stakingtypes.ConsensusUpdateDelay
+	zeroHeightApplyHeight := int64(1) + stakingtypes.ConsensusUpdateDelay
+	require.NoError(s.stakingKeeper.SetConsKeyRotation(s.ctx, valAddr, oldPk, newPk))
+
+	hasOriginalQueue, err := s.stakingKeeper.HasConsKeyRotationApplyQueueEntry(s.ctx, originalApplyHeight, valAddr)
+	require.NoError(err)
+	require.True(hasOriginalQueue)
+
+	require.NoError(s.stakingKeeper.PrepareConsKeyRotationsForZeroHeightExport(s.ctx))
+
+	hasOriginalQueue, err = s.stakingKeeper.HasConsKeyRotationApplyQueueEntry(s.ctx, originalApplyHeight, valAddr)
+	require.NoError(err)
+	require.False(hasOriginalQueue)
+	hasRebasedQueue, err := s.stakingKeeper.HasConsKeyRotationApplyQueueEntry(s.ctx, zeroHeightApplyHeight, valAddr)
+	require.NoError(err)
+	require.True(hasRebasedQueue)
+
+	pending, err := s.stakingKeeper.PendingConsKeyRotations(s.ctx)
+	require.NoError(err)
+	require.Len(pending, 1)
+	require.Equal(zeroHeightApplyHeight, pending[string(valAddr)].ApplyHeight)
+	require.True(pending[string(valAddr)].NewPubKey.Equals(newPk))
+
+	stored, err := s.stakingKeeper.GetValidator(s.ctx, valAddr)
+	require.NoError(err)
+	storedConsAddr, err := stored.GetConsAddr()
+	require.NoError(err)
+	require.Equal(sdk.ConsAddress(oldPk.Address()).Bytes(), storedConsAddr)
+
+	hasHistory, err := s.stakingKeeper.HasConsKeyRotationInUnbondingWindow(s.ctx, valAddr)
+	require.NoError(err)
+	require.True(hasHistory)
+	hasMaturityQueue, err := s.stakingKeeper.HasConsKeyRotationQueueEntry(s.ctx, maturity, valAddr)
+	require.NoError(err)
+	require.True(hasMaturityQueue)
+	hasOldLock, err := s.stakingKeeper.IsConsAddrLockedByRotation(s.ctx, sdk.ConsAddress(oldPk.Address()))
+	require.NoError(err)
+	require.True(hasOldLock)
+	hasNewLock, err := s.stakingKeeper.IsConsAddrLockedByRotation(s.ctx, sdk.ConsAddress(newPk.Address()))
+	require.NoError(err)
+	require.True(hasNewLock)
+}
+
+func (s *KeeperTestSuite) TestImportConsKeyRotationsRoundTrip() {
+	require := s.Require()
+	s.SetupTest()
+
+	// validator A: rotate and apply, leaving a RotatedFrom history entry.
+	oldPkA := ed25519.GenPrivKey().PubKey()
+	newPkA := ed25519.GenPrivKey().PubKey()
+	_, valAddrA := s.bondedValidator(oldPkA)
+	oldConsAddrA := sdk.ConsAddress(oldPkA.Address())
+	newConsAddrA := sdk.ConsAddress(newPkA.Address())
+
+	s.ctx = s.ctx.WithBlockHeight(100)
+	require.NoError(s.stakingKeeper.SetConsKeyRotation(s.ctx, valAddrA, oldPkA, newPkA))
+	s.ctx = s.ctx.WithBlockHeight(100 + stakingtypes.ConsensusUpdateDelay)
+	require.NoError(s.stakingKeeper.ApplyConsKeyRotations(s.ctx))
+
+	// validator B: rotate without applying, then remove the validator before
+	// apply. The live path keeps the PendingFrom lock for exactly this case, so
+	// the pending entry outlives the validator record and must still import.
+	oldPkB := ed25519.GenPrivKey().PubKey()
+	newPkB := ed25519.GenPrivKey().PubKey()
+	vB, valAddrB := s.bondedValidator(oldPkB)
+	oldConsAddrB := sdk.ConsAddress(oldPkB.Address())
+	newConsAddrB := sdk.ConsAddress(newPkB.Address())
+	require.NoError(s.stakingKeeper.SetConsKeyRotation(s.ctx, valAddrB, oldPkB, newPkB))
+
+	vB.Status = stakingtypes.Unbonded
+	vB.Tokens = math.ZeroInt()
+	vB.DelegatorShares = math.LegacyZeroDec()
+	require.NoError(s.stakingKeeper.SetValidator(s.ctx, vB))
+	require.NoError(s.stakingKeeper.RemoveValidator(s.ctx, valAddrB))
+
+	histories, err := s.stakingKeeper.ExportConsKeyRotationHistory(s.ctx)
+	require.NoError(err)
+	pending, err := s.stakingKeeper.ExportPendingConsKeyRotations(s.ctx, s.ctx.BlockHeight())
+	require.NoError(err)
+
+	// restart from the export: validator A is live on its post-rotation key.
+	// validator B is gone, so only its rotation state is imported.
+	s.SetupTest()
+	s.bondedValidatorWithConsKey(valAddrA, newPkA)
+	require.NoError(s.stakingKeeper.ImportConsKeyRotations(s.ctx, histories, pending))
+
+	// the removed validator's pending locks still round trip with the correct
+	// kinds despite the missing validator record.
+	kindB, gotValB, found, err := s.stakingKeeper.GetRotationLockedConsAddr(s.ctx, oldConsAddrB)
+	require.NoError(err)
+	require.True(found)
+	require.Equal(stakingtypes.ConsAddrLockPendingFrom, kindB)
+	require.Equal(valAddrB, gotValB)
+
+	kindBTo, _, found, err := s.stakingKeeper.GetRotationLockedConsAddr(s.ctx, newConsAddrB)
+	require.NoError(err)
+	require.True(found)
+	require.Equal(stakingtypes.ConsAddrLockPendingTo, kindBTo)
+
+	// Now exercise the evidence handling path against validator A's rotated-away key,
+	// mirroring handleEquivocationEvidence: the old cons addr no longer resolves
+	// live, so it must resolve through the historical lookup.
+	s.ctx = s.ctx.WithBlockHeight(200)
+	_, err = s.stakingKeeper.ValidatorByConsAddr(s.ctx, oldConsAddrA)
+	require.ErrorIs(err, stakingtypes.ErrNoValidatorFound)
+
+	validator, err := s.stakingKeeper.ValidatorByHistoricalConsAddr(s.ctx, oldConsAddrA)
+	require.NoError(err)
+	require.Equal(valAddrA.String(), validator.OperatorAddress)
+	currentConsAddr, err := validator.GetConsAddr()
+	require.NoError(err)
+	require.Equal(newConsAddrA.Bytes(), currentConsAddr)
+
+	before, err := s.stakingKeeper.GetValidator(s.ctx, valAddrA)
+	require.NoError(err)
+
+	// Ensure we are able to slash the rotated validator on their resolved
+	// current cons addr.
+	s.bankKeeper.EXPECT().BurnCoins(gomock.Any(), stakingtypes.BondedPoolName, gomock.Any()).Return(nil)
+	burned, err := s.stakingKeeper.Slash(s.ctx, currentConsAddr, s.ctx.BlockHeight(), 10, math.LegacyNewDecWithPrec(5, 1))
+	require.NoError(err)
+
+	require.True(burned.IsPositive())
+	after, err := s.stakingKeeper.GetValidator(s.ctx, valAddrA)
+	require.NoError(err)
+	require.True(after.Tokens.LT(before.Tokens))
+}
+
+func (s *KeeperTestSuite) TestImportConsKeyRotationsAppliedAndPending() {
+	require := s.Require()
+	s.SetupTest()
+
+	pk0 := ed25519.GenPrivKey().PubKey()
+	pk1 := ed25519.GenPrivKey().PubKey()
+	pk2 := ed25519.GenPrivKey().PubKey()
+	_, valAddr := s.bondedValidator(pk0)
+	consAddr0 := sdk.ConsAddress(pk0.Address())
+	consAddr1 := sdk.ConsAddress(pk1.Address())
+	consAddr2 := sdk.ConsAddress(pk2.Address())
+
+	// rotate pk0 to pk1 and apply it, then queue pk1 to pk2 while the evidence
+	// lock on pk0 is still open, leaving the validator with two history records.
+	s.ctx = s.ctx.WithBlockHeight(100)
+	require.NoError(s.stakingKeeper.SetConsKeyRotation(s.ctx, valAddr, pk0, pk1))
+	s.ctx = s.ctx.WithBlockHeight(100 + stakingtypes.ConsensusUpdateDelay)
+	require.NoError(s.stakingKeeper.ApplyConsKeyRotations(s.ctx))
+	require.NoError(s.stakingKeeper.SetConsKeyRotation(s.ctx, valAddr, pk1, pk2))
+
+	histories, err := s.stakingKeeper.ExportConsKeyRotationHistory(s.ctx)
+	require.NoError(err)
+	require.Len(histories, 2)
+	pending, err := s.stakingKeeper.ExportPendingConsKeyRotations(s.ctx, s.ctx.BlockHeight())
+	require.NoError(err)
+	require.Len(pending, 1)
+
+	// restart from the export, the validator is live on pk1 as it was at export
+	s.SetupTest()
+	s.bondedValidatorWithConsKey(valAddr, pk1)
+	require.NoError(s.stakingKeeper.ImportConsKeyRotations(s.ctx, histories, pending))
+
+	// only the pending rotation's old key is PendingFrom, the applied rotation's
+	// old key stays RotatedFrom so evidence for it still resolves
+	kind, _, found, err := s.stakingKeeper.GetRotationLockedConsAddr(s.ctx, consAddr0)
+	require.NoError(err)
+	require.True(found)
+	require.Equal(stakingtypes.ConsAddrLockRotatedFrom, kind)
+
+	kind, _, found, err = s.stakingKeeper.GetRotationLockedConsAddr(s.ctx, consAddr1)
+	require.NoError(err)
+	require.True(found)
+	require.Equal(stakingtypes.ConsAddrLockPendingFrom, kind)
+
+	kind, _, found, err = s.stakingKeeper.GetRotationLockedConsAddr(s.ctx, consAddr2)
+	require.NoError(err)
+	require.True(found)
+	require.Equal(stakingtypes.ConsAddrLockPendingTo, kind)
+
+	validator, err := s.stakingKeeper.ValidatorByHistoricalConsAddr(s.ctx, consAddr0)
+	require.NoError(err)
+	require.Equal(valAddr.String(), validator.OperatorAddress)
+}
+
+func (s *KeeperTestSuite) TestConsKeyRotationGenesisRoundTrip() {
+	require := s.Require()
+	s.SetupTest()
+
+	const maxAgeNumBlocks = int64(1_000_000)
+	s.ctx = s.ctx.WithConsensusParams(cmtproto.ConsensusParams{
+		Evidence: &cmtproto.EvidenceParams{
+			MaxAgeDuration:  stakingtypes.DefaultUnbondingTime,
+			MaxAgeNumBlocks: maxAgeNumBlocks,
+		},
+	}).WithBlockHeight(100)
+
+	pk0 := ed25519.GenPrivKey().PubKey()
+	pk1 := ed25519.GenPrivKey().PubKey()
+	_, valAddr := s.bondedValidator(pk0)
+	consAddr := sdk.ConsAddress(pk0.Address())
+	applyHeight := s.ctx.BlockHeight() + stakingtypes.ConsensusUpdateDelay
+
+	require.NoError(s.stakingKeeper.SetConsKeyRotation(s.ctx, valAddr, pk0, pk1))
+	require.NoError(s.stakingKeeper.ApplyConsKeyRotation(s.ctx, valAddr, pk1))
+
+	// export carries the gate maturity plus the evidence-lock horizon.
+	histories, err := s.stakingKeeper.ExportConsKeyRotationHistory(s.ctx)
+	require.NoError(err)
+	require.Len(histories, 1)
+	require.Equal(valAddr.String(), histories[0].ValidatorAddress)
+	require.Equal(consAddr.String(), histories[0].OldConsensusAddress)
+	require.False(histories[0].MaturityTime.IsZero(), "active gate maturity must be exported")
+	require.Equal(applyHeight+maxAgeNumBlocks, histories[0].EvidenceExpiryHeight)
+
+	// import into a fresh store and confirm the gate, the evidence lock, and its
+	// retirement queue are all restored.
+	s.SetupTest()
+	s.ctx = s.ctx.WithBlockHeight(100)
+	require.NoError(s.stakingKeeper.ImportConsKeyRotations(s.ctx, histories, nil))
+
+	hasGate, err := s.stakingKeeper.HasConsKeyRotationInUnbondingWindow(s.ctx, valAddr)
+	require.NoError(err)
+	require.True(hasGate)
+
+	kind, gotVal, found, err := s.stakingKeeper.GetRotationLockedConsAddr(s.ctx, consAddr)
+	require.NoError(err)
+	require.True(found)
+	require.Equal(stakingtypes.ConsAddrLockRotatedFrom, kind)
+	require.Equal(valAddr.Bytes(), gotVal.Bytes())
+
+	// the retirement queue survived: pruning before the block window closes keeps
+	// the lock; pruning after retires it.
+	beforeCtx := s.ctx.WithBlockTime(s.ctx.BlockTime().Add(2 * stakingtypes.DefaultUnbondingTime)).WithBlockHeight(100)
+	require.NoError(s.stakingKeeper.PruneMaturedConsKeyRotations(beforeCtx))
+	locked, err := s.stakingKeeper.IsConsAddrLockedByRotation(beforeCtx, consAddr)
+	require.NoError(err)
+	require.True(locked, "imported lock must be kept while its block window is open")
+
+	afterCtx := beforeCtx.WithBlockHeight(applyHeight + maxAgeNumBlocks + 1)
+	require.NoError(s.stakingKeeper.PruneMaturedConsKeyRotations(afterCtx))
+	locked, err = s.stakingKeeper.IsConsAddrLockedByRotation(afterCtx, consAddr)
+	require.NoError(err)
+	require.False(locked, "imported lock must retire once its block window closes")
 }

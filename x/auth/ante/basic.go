@@ -5,6 +5,7 @@ import (
 	storetypes "cosmossdk.io/store/types"
 
 	"github.com/cosmos/cosmos-sdk/codec/legacy"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -124,16 +125,20 @@ func (cgts ConsumeTxSizeGasDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, sim
 
 			acc := cgts.ak.GetAccount(ctx, signer)
 
-			// use placeholder simSecp256k1Pubkey if sig is nil
-			if acc == nil || acc.GetPubKey() == nil {
-				pubkey = simSecp256k1Pubkey
-			} else {
+			// Prefer the account pubkey, then the pubkey in the signer info,
+			// then the placeholder simSecp256k1Pubkey.
+			switch {
+			case acc != nil && acc.GetPubKey() != nil:
 				pubkey = acc.GetPubKey()
+			case i < n && sigs[i].PubKey != nil:
+				pubkey = sigs[i].PubKey
+			default:
+				pubkey = simSecp256k1Pubkey
 			}
 
 			// use stdsignature to mock the size of a full signature
 			simSig := legacytx.StdSignature{ //nolint:staticcheck // SA1019: legacytx.StdSignature is deprecated
-				Signature: simSecp256k1Sig[:],
+				Signature: simSignature(pubkey),
 				PubKey:    pubkey,
 			}
 
@@ -151,6 +156,22 @@ func (cgts ConsumeTxSizeGasDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, sim
 	}
 
 	return next(ctx, tx, simulate)
+}
+
+// simSignature returns a placeholder signature as large as a real signature
+// from pubkey. A multisig with an ML-DSA-65 member uses the ML-DSA-65 size.
+func simSignature(pubkey cryptotypes.PubKey) []byte {
+	switch pk := pubkey.(type) {
+	case *mldsa65.PubKey:
+		return simMlDsa65Sig[:]
+	case *multisig.LegacyAminoPubKey:
+		for _, member := range pk.GetPubKeys() {
+			if len(simSignature(member)) == mldsa65.SignatureSize {
+				return simMlDsa65Sig[:]
+			}
+		}
+	}
+	return simSecp256k1Sig[:]
 }
 
 // isIncompleteSignature tests whether SignatureData is fully filled in for simulation purposes

@@ -1,17 +1,23 @@
 package types
 
 import (
+	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 	"github.com/oasisprotocol/curve25519-voi/curve"
 
 	errorsmod "cosmossdk.io/errors"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 )
 
 // ValidateConsensusPubKey requires an Ed25519 consensus key to be a canonical
 // encoding of a point in the prime-order subgroup, which an honestly generated
-// key always is. Keys of other types pass through.
+// key always is, and an ML-DSA-65 key to be a well-formed packed key. Keys of
+// other types pass through.
+//
+// Call it before deriving an address: Address panics on a wrong-length key,
+// and unpacking an Any does not check the length.
 //
 // Signature verification is ZIP-215: it accepts small-order and
 // non-canonically encoded keys on purpose, so that batch and single
@@ -25,11 +31,15 @@ import (
 //     the duplicate-key check does not catch, signed for unknowingly by the
 //     owner of A.
 func ValidateConsensusPubKey(pk cryptotypes.PubKey) error {
-	key, ok := pk.(*ed25519.PubKey)
-	if !ok {
-		return nil
+	switch key := pk.(type) {
+	case *ed25519.PubKey:
+		return validateEd25519ConsensusKey(key.Key)
+	case *mldsa65.PubKey:
+		if _, err := cmtmldsa65.NewPubKeyFromBytes(key.Key); err != nil {
+			return errorsmod.Wrap(sdkerrors.ErrInvalidPubKey, err.Error())
+		}
 	}
-	return validateEd25519ConsensusKey(key.Key)
+	return nil
 }
 
 func validateEd25519ConsensusKey(keyBytes []byte) error {

@@ -162,7 +162,6 @@ func validateGenesisStateConsKeyRotations(data *types.GenesisState) error {
 // consKeyRotationValidatorIndexes tracks validator consensus keys that are live
 // in genesis so pending rotations cannot target keys already in use.
 type consKeyRotationValidatorIndexes struct {
-	byValidatorAddress                 map[string]struct{}
 	validatorAddressByConsensusAddress map[string]string
 }
 
@@ -178,18 +177,14 @@ type consKeyRotationHistoryIndexes struct {
 func buildGenesisValidatorIndex(data *types.GenesisState) (consKeyRotationValidatorIndexes, error) {
 	vals := data.GetValidators()
 	indexes := consKeyRotationValidatorIndexes{
-		byValidatorAddress:                 make(map[string]struct{}, len(vals)),
 		validatorAddressByConsensusAddress: make(map[string]string, len(vals)),
 	}
 
 	for _, validator := range vals {
-		// index the validator operator address so history and pending entries
-		// cannot reference missing validators
 		valAddr, err := sdk.ValAddressFromBech32(validator.OperatorAddress)
 		if err != nil {
 			return consKeyRotationValidatorIndexes{}, fmt.Errorf("invalid validator address: %w", err)
 		}
-		indexes.byValidatorAddress[string(valAddr)] = struct{}{}
 
 		// index the live consensus address so pending rotations cannot target
 		// a key already assigned to a validator
@@ -224,10 +219,8 @@ func validateConsKeyRotationHistory(
 			return consKeyRotationHistoryIndexes{}, err
 		}
 
-		// history is only valid for validators present in genesis
-		if _, found := validatorIndexes.byValidatorAddress[string(valAddr)]; !found {
-			return consKeyRotationHistoryIndexes{}, fmt.Errorf("consensus key rotation history for unknown validator %s", h.ValidatorAddress)
-		}
+		// A removed validator is not in genesis, but its old keys stay
+		// reserved until their evidence windows close, so its history is valid.
 		indexes.byValidatorAddress[string(valAddr)] = struct{}{}
 
 		// a validator can hold one record per rotated away key that still
@@ -271,13 +264,10 @@ func validatePendingConsKeyRotations(
 			return err
 		}
 
-		// every pending rotation must correspond to a real validator and its
-		// restored history marker
+		// Every pending rotation has a history marker. Its validator may be
+		// gone: one removed before the apply height keeps its entry until then.
 		if _, found := historyIndexes.byValidatorAddress[string(valAddr)]; !found {
 			return fmt.Errorf("pending consensus key rotation for validator %s missing rotation history", rotation.ValidatorAddress)
-		}
-		if _, found := validatorIndexes.byValidatorAddress[string(valAddr)]; !found {
-			return fmt.Errorf("pending consensus key rotation for unknown validator %s", rotation.ValidatorAddress)
 		}
 
 		// each validator can have at most one deferred key swap

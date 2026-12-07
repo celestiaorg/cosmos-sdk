@@ -156,20 +156,20 @@ func TestValidateGenesis(t *testing.T) {
 				ApplyHeight:      -1,
 			}}
 		}, true},
-		{"pending consensus key rotation for unknown validator", func(data *types.GenesisState) {
+		{"consensus key rotations of a removed validator", func(data *types.GenesisState) {
 			data.Validators = cloneValidators(genValidators1)
-			unknownValAddr := sdk.ValAddress(ed25519.GenPrivKey().PubKey().Address()).String()
+			removedValAddr := sdk.ValAddress(ed25519.GenPrivKey().PubKey().Address()).String()
 			data.ConsensusKeyRotationHistory = []types.ConsensusKeyRotationHistory{{
-				ValidatorAddress:    unknownValAddr,
-				OldConsensusAddress: oldConsAddr,
+				ValidatorAddress:    removedValAddr,
+				OldConsensusAddress: sdk.ConsAddress(ed25519.GenPrivKey().PubKey().Address()).String(),
 				MaturityTime:        maturity,
 			}}
 			data.PendingConsensusKeyRotations = []types.PendingConsensusKeyRotation{{
-				ValidatorAddress: unknownValAddr,
+				ValidatorAddress: removedValAddr,
 				NewPubkey:        newPkAny,
 				ApplyHeight:      10,
 			}}
-		}, true},
+		}, false},
 		{"pending consensus key rotation to live validator key", func(data *types.GenesisState) {
 			data.Validators = cloneValidators(genValidators2)
 			data.ConsensusKeyRotationHistory = []types.ConsensusKeyRotationHistory{{

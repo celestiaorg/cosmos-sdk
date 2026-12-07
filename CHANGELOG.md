@@ -74,6 +74,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### Bug Fixes
 
+* (x/auth) [#318](https://github.com/celestiaorg/cosmos-sdk/pull/318) `CheckTx` and `ReCheckTx` reject a tx whose `timeout_height` equals the last committed height, except before the first block commits. Such a tx could only expire in the next block without paying a fee ([GHSA-m5cv-cwvp-25hg](https://github.com/cosmos/cosmos-sdk/security/advisories/GHSA-m5cv-cwvp-25hg)).
 * (baseapp) [#279](https://github.com/celestiaorg/cosmos-sdk/pull/279) `CheckTx` and `Simulate` between `FinalizeBlock` and `Commit` read the last committed state plus the check state's own writes, instead of a mix of pre- and post-block values ([#206](https://github.com/celestiaorg/cosmos-sdk/issues/206)).
 * (store) [#278](https://github.com/celestiaorg/cosmos-sdk/pull/278) `CacheMultiStoreWithVersion` reads a store that did not exist at the requested version as empty, instead of returning a nil store that panicked on first read.
 * (baseapp) [#196](https://github.com/celestiaorg/cosmos-sdk/pull/196) `Init` seeds the check state with the last committed height and block time, so after a restart `CheckTx` no longer verifies signatures as genesis txs (account number 0) and queries no longer see a zero block time until the next block ([celestia-app#8661](https://github.com/celestiaorg/celestia-app/issues/8661)).

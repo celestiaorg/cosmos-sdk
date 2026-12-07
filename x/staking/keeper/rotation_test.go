@@ -966,6 +966,47 @@ func (s *KeeperTestSuite) TestPruneMaturedConsKeyRotations() {
 	}
 }
 
+// TestPruneConsKeyRotationsAfterParamsExtended pins a known limit: an old
+// key's evidence horizon is fixed when the rotation is submitted, so raising
+// the unbonding time or the evidence age afterwards reserves it no longer.
+func (s *KeeperTestSuite) TestPruneConsKeyRotationsAfterParamsExtended() {
+	require := s.Require()
+	s.SetupTest()
+
+	params, err := s.stakingKeeper.GetParams(s.ctx)
+	require.NoError(err)
+	evidenceParams := func(factor int64) cmtproto.ConsensusParams {
+		return cmtproto.ConsensusParams{Evidence: &cmtproto.EvidenceParams{
+			MaxAgeNumBlocks: 100 * factor,
+			MaxAgeDuration:  params.UnbondingTime * time.Duration(factor),
+		}}
+	}
+
+	const submitHeight = 10
+	submitTime := s.ctx.BlockTime()
+	s.ctx = s.ctx.WithBlockHeight(submitHeight).WithConsensusParams(evidenceParams(1))
+	expiryHeight := submitHeight + stakingtypes.ConsensusUpdateDelay + 100
+	expiryTime := submitTime.Add(params.UnbondingTime)
+
+	oldPk, newPk := ed25519.GenPrivKey().PubKey(), ed25519.GenPrivKey().PubKey()
+	oldConsAddr := sdk.ConsAddress(oldPk.Address())
+	require.NoError(s.stakingKeeper.SetConsKeyRotation(s.ctx, sdk.ValAddress(oldPk.Address()), oldPk, newPk))
+
+	params.UnbondingTime *= 2
+	require.NoError(s.stakingKeeper.SetParams(s.ctx, params))
+	s.ctx = s.ctx.WithConsensusParams(evidenceParams(2))
+
+	pruneAt := func(height int64, blockTime time.Time) bool {
+		s.ctx = s.ctx.WithBlockHeight(height).WithBlockTime(blockTime)
+		require.NoError(s.stakingKeeper.PruneMaturedConsKeyRotations(s.ctx))
+		locked, err := s.stakingKeeper.IsConsAddrLockedByRotation(s.ctx, oldConsAddr)
+		require.NoError(err)
+		return locked
+	}
+	require.True(pruneAt(expiryHeight-1, expiryTime.Add(-time.Second)))
+	require.False(pruneAt(expiryHeight+1, expiryTime.Add(time.Second)), "the lock outlived the horizon it was given")
+}
+
 func (s *KeeperTestSuite) TestPendingConsKeyRotations() {
 	require := s.Require()
 

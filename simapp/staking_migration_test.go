@@ -11,7 +11,6 @@ import (
 	sdkmath "cosmossdk.io/math"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	"github.com/cosmos/cosmos-sdk/types/module"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 )
 
@@ -33,7 +32,7 @@ func TestStakingMigrate5to6(t *testing.T) {
 	fromVM := app.ModuleManager.GetVersionMap()
 	require.Equal(t, uint64(6), fromVM[stakingtypes.ModuleName])
 	fromVM[stakingtypes.ModuleName] = 5
-	toVM, err := app.ModuleManager.RunMigrations(ctx, app.Configurator(), module.VersionMap(fromVM))
+	toVM, err := app.ModuleManager.RunMigrations(ctx, app.Configurator(), fromVM)
 	require.NoError(t, err)
 	require.Equal(t, uint64(6), toVM[stakingtypes.ModuleName])
 

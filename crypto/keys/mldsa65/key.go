@@ -6,6 +6,7 @@ package mldsa65
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 
@@ -119,9 +120,10 @@ func (privKey PrivKey) PubKey() cryptotypes.PubKey {
 	return &PubKey{Key: bz}
 }
 
-// Equals reports whether other is an ML-DSA-65 key with the same bytes.
+// Equals reports whether other is an ML-DSA-65 key with the same bytes. It
+// compares the bytes in constant time.
 func (privKey PrivKey) Equals(other cryptotypes.LedgerPrivKey) bool {
-	return privKey.Type() == other.Type() && bytes.Equal(privKey.Bytes(), other.Bytes())
+	return privKey.Type() == other.Type() && subtle.ConstantTimeCompare(privKey.Bytes(), other.Bytes()) == 1
 }
 
 // Type returns the algorithm name.

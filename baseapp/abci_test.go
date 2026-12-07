@@ -41,6 +41,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/types/mempool"
+	authante "github.com/cosmos/cosmos-sdk/x/auth/ante"
 	"github.com/cosmos/cosmos-sdk/x/auth/signing"
 )
 
@@ -632,6 +633,58 @@ func TestABCI_CheckTx(t *testing.T) {
 	checkStateStore = getCheckStateCtx(suite.baseApp).KVStore(capKey1)
 	storedBytes := checkStateStore.Get(counterKey)
 	require.Nil(t, storedBytes)
+}
+
+func TestABCI_CheckTx_TimeoutHeightInitialBlock(t *testing.T) {
+	for _, initialHeight := range []int64{1, 3} {
+		t.Run(fmt.Sprintf("initial height %d", initialHeight), func(t *testing.T) {
+			anteOpt := func(app *baseapp.BaseApp) {
+				app.SetAnteHandler(sdk.ChainAnteDecorators(
+					authante.NewSetUpContextDecorator(),
+					authante.NewTxTimeoutHeightDecorator(),
+				))
+			}
+			suite := NewBaseAppSuite(t, anteOpt)
+			baseapptestutil.RegisterCounterServer(suite.baseApp.MsgServiceRouter(), NoopCounterServerImpl{})
+			blockTime := time.Now().UTC()
+			_, err := suite.baseApp.InitChain(&abci.RequestInitChain{
+				InitialHeight: initialHeight,
+				Time:          blockTime,
+			})
+			require.NoError(t, err)
+
+			_, _, addr := testdata.KeyTestPubAddr()
+			builder := suite.txConfig.NewTxBuilder()
+			require.NoError(t, builder.SetMsgs(&baseapptestutil.MsgCounter{Counter: 0, Signer: addr.String()}))
+			builder.SetGasLimit(1)
+			builder.SetTimeoutHeight(uint64(initialHeight))
+			txBytes, err := suite.txConfig.TxEncoder()(builder.GetTx())
+			require.NoError(t, err)
+
+			// Before the first block commits, the tx can still run in the initial block.
+			res, err := suite.baseApp.CheckTx(&abci.RequestCheckTx{Tx: txBytes})
+			require.NoError(t, err)
+			require.True(t, res.IsOK(), res.Log)
+
+			finalizeRes, err := suite.baseApp.FinalizeBlock(&abci.RequestFinalizeBlock{
+				Height: initialHeight,
+				Time:   blockTime.Add(time.Second),
+				Txs:    [][]byte{txBytes},
+			})
+			require.NoError(t, err)
+			require.True(t, finalizeRes.TxResults[0].IsOK(), finalizeRes.TxResults[0].Log)
+			_, err = suite.baseApp.Commit()
+			require.NoError(t, err)
+
+			// Once the initial block commits, the tx can only expire in the next block.
+			recheckRes, err := suite.baseApp.CheckTx(&abci.RequestCheckTx{Tx: txBytes, Type: abci.CheckTxType_Recheck})
+			require.NoError(t, err)
+			require.Equal(t, sdkerrors.ErrTxTimeoutHeight.ABCICode(), recheckRes.Code, recheckRes.Log)
+			checkRes, err := suite.baseApp.CheckTx(&abci.RequestCheckTx{Tx: txBytes})
+			require.NoError(t, err)
+			require.Equal(t, sdkerrors.ErrTxTimeoutHeight.ABCICode(), checkRes.Code, checkRes.Log)
+		})
+	}
 }
 
 func TestABCI_FinalizeBlock_DeliverTx(t *testing.T) {

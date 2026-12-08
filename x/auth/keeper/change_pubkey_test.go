@@ -41,7 +41,7 @@ func (suite *KeeperTestSuite) TestChangePubKey() {
 		acc, _ := suite.newAccountWithPubKey()
 		msg := suite.changePubKeyMsg(acc, newPriv, "test-chain")
 
-		ctx := suite.ctx.WithGasMeter(storeGasMeter()).WithEventManager(sdk.NewEventManager())
+		ctx := suite.ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()).WithEventManager(sdk.NewEventManager())
 		_, err := suite.msgServer.ChangePubKey(ctx, msg)
 		suite.Require().NoError(err)
 
@@ -229,5 +229,3 @@ func (suite *KeeperTestSuite) TestChangePubKeyRejects() {
 }
 
 func mustAccount(acc sdk.AccountI, _ cryptotypes.PrivKey) sdk.AccountI { return acc }
-
-func storeGasMeter() storetypes.GasMeter { return storetypes.NewInfiniteGasMeter() }

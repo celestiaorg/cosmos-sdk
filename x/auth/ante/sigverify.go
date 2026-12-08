@@ -102,7 +102,16 @@ func (spkd SetPubKeyDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate b
 			return ctx, err
 		}
 		// account already has pubkey set,no need to reset
-		if acc.GetPubKey() != nil {
+		if stored := acc.GetPubKey(); stored != nil {
+			// A key the account replaced with MsgChangePubKey still derives
+			// its address. Reject it here, where recheck also runs, rather
+			// than only in signature verification, which recheck skips. For
+			// an account that never changed its key, the stored key is the
+			// one key with its address, so this never rejects.
+			if !simulate && ctx.IsSigverifyTx() && !stored.Equals(pk) {
+				return ctx, errorsmod.Wrapf(sdkerrors.ErrInvalidPubKey,
+					"pubKey is not the current public key of signer %s with signer index: %d", signerStrs[i], i)
+			}
 			continue
 		}
 		err = acc.SetPubKey(pk)

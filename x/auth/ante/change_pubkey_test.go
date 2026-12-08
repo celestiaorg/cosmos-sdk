@@ -1,6 +1,7 @@
 package ante_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -14,7 +15,6 @@ import (
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	"github.com/cosmos/cosmos-sdk/testutil/testdata"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
@@ -60,7 +60,16 @@ type sigOutcome struct {
 func runSigChain(suite *AnteTestSuite, handler sdk.AnteHandler, tx sdk.Tx, simulate bool, addrs []sdk.AccAddress) sigOutcome {
 	ctx, _ := suite.ctx.CacheContext()
 	ctx = ctx.WithGasMeter(storetypes.NewGasMeter(1_000_000)).WithEventManager(sdk.NewEventManager())
-	_, err := handler(ctx, tx, simulate)
+	err := func() (err error) {
+		// baseapp turns a panic in the ante handler into an error.
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("panic: %v", r)
+			}
+		}()
+		_, err = handler(ctx, tx, simulate)
+		return err
+	}()
 
 	out := sigOutcome{gas: ctx.GasMeter().GasConsumed(), events: ctx.EventManager().Events()}
 	if err != nil {
@@ -205,6 +214,24 @@ func TestSigDecoratorsUnchangedWithoutKeyChange(t *testing.T) {
 			},
 		},
 		{
+			name: "no public key in the tx for an account with its public key",
+			setup: func(t *testing.T, suite *AnteTestSuite) (sdk.Tx, []sdk.AccAddress) {
+				priv := secp256k1.GenPrivKey()
+				addr := addAccount(t, suite, priv, 7, true)
+				return withoutPubKeys(t, suite, signedTx(t, suite, []sdk.AccAddress{addr}, []cryptotypes.PrivKey{priv}, []uint64{7}, []uint64{0})), []sdk.AccAddress{addr}
+			},
+			// Passes SetPubKey, then signature verification panics on the
+			// missing key, as it did before.
+		},
+		{
+			name: "no public key in the tx for an account without one",
+			setup: func(t *testing.T, suite *AnteTestSuite) (sdk.Tx, []sdk.AccAddress) {
+				priv := secp256k1.GenPrivKey()
+				addr := addAccount(t, suite, priv, 7, false)
+				return withoutPubKeys(t, suite, signedTx(t, suite, []sdk.AccAddress{addr}, []cryptotypes.PrivKey{priv}, []uint64{7}, []uint64{0})), []sdk.AccAddress{addr}
+			},
+		},
+		{
 			name: "wrong sequence",
 			setup: func(t *testing.T, suite *AnteTestSuite) (sdk.Tx, []sdk.AccAddress) {
 				priv := secp256k1.GenPrivKey()
@@ -290,16 +317,21 @@ func TestSigDecoratorsAfterKeyChange(t *testing.T) {
 			require.Contains(t, legacy.err, "pubKey does not match signer address")
 		})
 
-		t.Run("old key is rejected", func(t *testing.T) {
+		t.Run("old key is rejected, also on recheck", func(t *testing.T) {
 			suite := SetupTestSuite(t, checkTx)
 			oldPriv, newPriv := secp256k1.GenPrivKey(), secp256k1.GenPrivKey()
 			addr := addAccount(t, suite, oldPriv, 7, true)
-			changeKey(t, suite, addr, newPriv)
+			// Signed and admitted before the key changed.
 			tx := signedTx(t, suite, []sdk.AccAddress{addr}, []cryptotypes.PrivKey{oldPriv}, []uint64{7}, []uint64{0})
+			require.Empty(t, runSigChain(suite, currentSigChain(suite), tx, false, nil).err)
+			changeKey(t, suite, addr, newPriv)
 
-			got := runSigChain(suite, currentSigChain(suite), tx, false, []sdk.AccAddress{addr})
-			require.Contains(t, got.err, sdkerrors.ErrUnauthorized.Error())
-			require.Equal(t, uint64(0), got.accounts[0].GetSequence())
+			for _, recheck := range []bool{false, true} {
+				suite.ctx = suite.ctx.WithIsReCheckTx(recheck)
+				got := runSigChain(suite, currentSigChain(suite), tx, false, []sdk.AccAddress{addr})
+				require.Contains(t, got.err, "pubKey is not the current public key", "recheck=%t", recheck)
+				require.Equal(t, uint64(0), got.accounts[0].GetSequence())
+			}
 		})
 
 		t.Run("another key is rejected", func(t *testing.T) {
@@ -332,4 +364,19 @@ func TestSigDecoratorsAfterKeyChange(t *testing.T) {
 			require.Equal(t, got.gas+1000, pricier.gas)
 		})
 	}
+}
+
+// withoutPubKeys returns tx with the public keys removed from its signer
+// infos, as a client may send once the account has its key stored.
+func withoutPubKeys(t *testing.T, suite *AnteTestSuite, tx authsigning.Tx) sdk.Tx {
+	t.Helper()
+	sigs, err := tx.GetSignaturesV2()
+	require.NoError(t, err)
+	for i := range sigs {
+		sigs[i].PubKey = nil
+	}
+	builder, err := suite.clientCtx.TxConfig.WrapTxBuilder(tx)
+	require.NoError(t, err)
+	require.NoError(t, builder.SetSignatures(sigs...))
+	return builder.GetTx()
 }

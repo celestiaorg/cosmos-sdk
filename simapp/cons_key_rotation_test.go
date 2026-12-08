@@ -1216,6 +1216,25 @@ func TestConsKeyRotationExportImport(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	// The snapshot at the first imported height describes the next block,
+	// which the old key still signs. The new key signs from applyHeight on.
+	hctx := imported.NewUncachedContext(false, cmtproto.Header{Height: imported.LastBlockHeight()})
+	for height, want := range map[int64]cryptotypes.PubKey{exported.Height: keyB, exported.Height + 1: keyC, applyHeight: keyC} {
+		info, err := imported.StakingKeeper.GetHistoricalInfo(hctx, height)
+		require.NoError(t, err)
+		var found bool
+		for _, val := range info.Valset {
+			if val.OperatorAddress != operatorOf(operator).String() {
+				continue
+			}
+			pk, err := val.ConsPubKey()
+			require.NoError(t, err)
+			require.True(t, want.Equals(pk), "historical info at height %d", height)
+			found = true
+		}
+		require.True(t, found, "operator missing from historical info at height %d", height)
+	}
+
 	reexported, err := imported.ExportAppStateAndValidators(false, nil, nil)
 	require.NoError(t, err)
 	regenesis := stakingGenesis(reexported)

@@ -123,8 +123,10 @@ func (k Keeper) TrackHistoricalInfo(ctx context.Context) error {
 		return err
 	}
 
-	// The consensus engine already signs with the new key of a rotation that
-	// has yet to apply here, so the snapshot names that key too.
+	// The snapshot describes the next block's signers. The engine signs with a
+	// rotation's new key two blocks after the update is emitted, so name that
+	// key once the update went out in an earlier block. A rotation imported at
+	// genesis is pending for a block before it is emitted again.
 	pendingRotations, err := k.PendingConsKeyRotations(ctx)
 	if err != nil {
 		return err
@@ -138,7 +140,7 @@ func (k Keeper) TrackHistoricalInfo(ctx context.Context) error {
 			return err
 		}
 		rotation, ok := pendingRotations[string(valAddr)]
-		if !ok {
+		if !ok || rotation.ApplyHeight-types.ConsensusUpdateDelay >= sdkCtx.BlockHeight() {
 			continue
 		}
 		pkAny, err := codectypes.NewAnyWithValue(rotation.NewPubKey)

@@ -57,6 +57,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### Bug Fixes
 
+* (x/auth) [#319](https://github.com/celestiaorg/cosmos-sdk/pull/319) `CheckTx` and `ReCheckTx` reject a tx whose `timeout_height` equals the last committed height, except before the first block commits. Such a tx could only expire in the next block without paying a fee ([GHSA-m5cv-cwvp-25hg](https://github.com/cosmos/cosmos-sdk/security/advisories/GHSA-m5cv-cwvp-25hg)).
 * (store, baseapp) [#191](https://github.com/celestiaorg/cosmos-sdk/pull/191) A snapshot restore clears the inter-block cache and rebuilds the check state, so reads made before the restore no longer return pre-restore values afterwards. The inter-block cache manager synchronizes access to its cache map; snapshot restore still requires exclusive access to the stores.
 * (baseapp) [#188](https://github.com/celestiaorg/cosmos-sdk/pull/188) `/store` ABCI queries hold the check state read lock while they read the IAVL tree, so they no longer race `FinalizeBlock` and `Commit` writing it ([celestia-app#8638](https://github.com/celestiaorg/celestia-app/issues/8638)).
 * (store) [#XXX](https://github.com/celestiaorg/cosmos-sdk/pull/XXX) Recover automatically from an IAVL commit that was interrupted mid-write. A node killed while committing block N (SIGKILL, OOM, power loss) could be left with an IAVL store that has some of version N's nodes on disk but no root node. The node then started, replayed block N, and panicked with `version does not exist` on every restart until the operator ran `rollback`.

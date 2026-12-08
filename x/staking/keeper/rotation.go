@@ -113,11 +113,11 @@ func (k Keeper) ImportConsKeyRotations(ctx context.Context, histories []types.Co
 			// entry but has no live key left to compare against, so we cannot
 			// tell its records apart and mark them all PendingFrom.
 			//
-			// the kind is unobservable for a removed validator, since
-			// ValidatorByHistoricalConsAddr resolves the lock and then fails on
-			// the missing validator either way. PendingFrom is the safer of the
-			// two, as it cannot attribute an old key to a validator later
-			// recreated at the same operator address.
+			// on the live chain its applied records stay RotatedFrom, so evidence
+			// against those keys still reaches a validator later recreated at the
+			// same operator address. After this import it does not. Accepted, as
+			// it needs a genesis restart within the two blocks the rotation is
+			// pending, and genesis does not record the lock kind.
 			liveKeyUnknown := hasPendingRotation && liveConsAddr == nil
 
 			kind := types.ConsAddrLockRotatedFrom

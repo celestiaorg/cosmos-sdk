@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/cosmos/cosmos-sdk/testutil/testdata"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -77,8 +78,14 @@ func TestGenesisAccountValidate(t *testing.T) {
 			false,
 		},
 		{
-			"invalid base valid account",
+			// An account that changed its key with MsgChangePubKey keeps its address.
+			"base account with a changed public key",
 			types.NewBaseAccount(addr, secp256k1.GenPrivKey().PubKey(), 0, 0),
+			false,
+		},
+		{
+			"base account with a public key and an invalid address",
+			&types.BaseAccount{Address: "invalid", PubKey: baseAcc.PubKey},
 			true,
 		},
 	}
@@ -128,6 +135,14 @@ func TestHasPermissions(t *testing.T) {
 func TestValidate(t *testing.T) {
 	addr := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
 	baseAcc := types.NewBaseAccount(addr, nil, 0, 0)
+
+	// SetPubKey refuses module accounts, but decoding a genesis file sets the
+	// field directly.
+	pkAny, err := codectypes.NewAnyWithValue(secp256k1.GenPrivKey().PubKey())
+	require.NoError(t, err)
+	maccWithPubKey := types.NewEmptyModuleAccount("test")
+	maccWithPubKey.PubKey = pkAny
+
 	tests := []struct {
 		name   string
 		acc    types.GenesisAccount
@@ -147,6 +162,11 @@ func TestValidate(t *testing.T) {
 			"empty module account name",
 			types.NewModuleAccount(baseAcc, "    "),
 			errors.New("module account name cannot be blank"),
+		},
+		{
+			"module account with a public key",
+			maccWithPubKey,
+			errors.New("module account test cannot have a public key"),
 		},
 	}
 	for _, tt := range tests {

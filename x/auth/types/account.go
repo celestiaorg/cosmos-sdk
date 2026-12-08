@@ -1,7 +1,6 @@
 package types
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,22 +114,16 @@ func (acc *BaseAccount) SetSequence(seq uint64) error {
 	return nil
 }
 
-// Validate checks for errors on the account fields
+// Validate checks for errors on the account fields. It does not check the
+// public key against the address: an account that changed its key with
+// MsgChangePubKey keeps its address.
 func (acc BaseAccount) Validate() error {
 	if acc.Address == "" || acc.PubKey == nil {
 		return nil
 	}
 
-	accAddr, err := sdk.AccAddressFromBech32(acc.Address)
-	if err != nil {
-		return err
-	}
-
-	if !bytes.Equal(acc.GetPubKey().Address().Bytes(), accAddr.Bytes()) {
-		return errors.New("account address and pubkey address do not match")
-	}
-
-	return nil
+	_, err := sdk.AccAddressFromBech32(acc.Address)
+	return err
 }
 
 // UnpackInterfaces implements UnpackInterfacesMessage.UnpackInterfaces
@@ -224,6 +217,12 @@ func (ma ModuleAccount) Validate() error {
 
 	if ma.Address != sdk.AccAddress(crypto.AddressHash([]byte(ma.Name))).String() {
 		return fmt.Errorf("address %s cannot be derived from the module name '%s'", ma.Address, ma.Name)
+	}
+
+	// A stored key would let its holder spend the module's funds. This check is required
+	// since BaseAccount.Validate can no longer enforce that an account's address matches its pubkey
+	if ma.PubKey != nil {
+		return fmt.Errorf("module account %s cannot have a public key", ma.Name)
 	}
 
 	return ma.BaseAccount.Validate()

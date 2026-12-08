@@ -90,8 +90,9 @@ func (spkd SetPubKeyDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate b
 			}
 			pk = simSecp256k1Pubkey
 		}
-		// Only make check if simulate=false
-		if !simulate && !bytes.Equal(pk.Address(), signers[i]) && ctx.IsSigverifyTx() {
+		// Only make check if simulate=false. Rejects if signer != address and signer != account.GetPubKey()
+		if !simulate && !bytes.Equal(pk.Address(), signers[i]) && ctx.IsSigverifyTx() &&
+			!isAccountPubKey(ctx, spkd.ak, signers[i], pk) {
 			return ctx, errorsmod.Wrapf(sdkerrors.ErrInvalidPubKey,
 				"pubKey does not match signer address %s with signer index: %d", signerStrs[i], i)
 		}
@@ -202,6 +203,17 @@ func (sgcd SigGasConsumeDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simula
 			pubKey = simSecp256k1Pubkey
 		}
 
+		// accounts can't derive their address from an ed25519 pubkey
+		// but (for demonstration purposes) an account may change its key to one with MsgChangePubKey
+		// In that case, the final address won't match the pubkey, so we special case it.
+		//
+		// TODO: replace the manual "ConsumeGas" call with sgcd.sigGasConsumer(ctx.GasMeter(), sig, params).
+		// This is blocked on upgrade sgcd.sigGasConsumer to handle the target address type after rotation.
+		if ed, ok := pubKey.(*ed25519.PubKey); ok && len(ed.Key) == ed25519.PubKeySize && !bytes.Equal(ed.Address(), signers[i]) {
+			ctx.GasMeter().ConsumeGas(params.SigVerifyCostED25519, "ante verify: ed25519")
+			continue
+		}
+
 		// make a SignatureV2 with PubKey filled in from above
 		sig = signing.SignatureV2{
 			PubKey:   pubKey,
@@ -216,6 +228,20 @@ func (sgcd SigGasConsumeDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simula
 	}
 
 	return next(ctx, tx, simulate)
+}
+
+// isAccountPubKey reports whether pk is the public key stored on the account
+// at addr. That differs from the key whose address is addr once the account
+// has changed its key with MsgChangePubKey. The lookup consumes no gas, so a
+// tx from an account that never changed its key costs exactly what it did
+// before key changes existed. It runs at most once per signer.
+func isAccountPubKey(ctx sdk.Context, ak AccountKeeper, addr sdk.AccAddress, pk cryptotypes.PubKey) bool {
+	acc := ak.GetAccount(ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()), addr)
+	if acc == nil {
+		return false
+	}
+	stored := acc.GetPubKey()
+	return stored != nil && stored.Equals(pk)
 }
 
 // SigVerificationDecorator verifies all signatures for a tx and return an error if any are invalid. Note,

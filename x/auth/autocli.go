@@ -83,6 +83,10 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					RpcMethod: "UpdateParams",
 					Skip:      true, // skipped because authority gated
 				},
+				{
+					RpcMethod: "ChangePubKey",
+					Skip:      true, // skipped because the new key must sign a proof of possession. TODO: expose a migration command
+				},
 			},
 		},
 	}

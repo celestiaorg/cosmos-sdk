@@ -843,9 +843,10 @@ func TestGenesisAccountValidate(t *testing.T) {
 			false,
 		},
 		{
-			"invalid base valid account",
+			// An account that changed its key with MsgChangePubKey keeps its address.
+			"base account with a changed public key",
 			authtypes.NewBaseAccount(addr, secp256k1.GenPrivKey().PubKey(), 0, 0),
-			true,
+			false,
 		},
 		{
 			"valid base vesting account",

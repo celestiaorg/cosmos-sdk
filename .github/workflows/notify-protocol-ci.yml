@@ -17,6 +17,7 @@ on:
       - completed
     branches:
       - main
+      - release/v0.53.x-celestia
       - release/v0.52.x-celestia
 
 # The notifier only calls an external Slack webhook; it needs no GITHUB_TOKEN

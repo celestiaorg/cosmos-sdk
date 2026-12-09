@@ -274,7 +274,11 @@ func (s *IntegrationTestSuite) TestStartGRPCServer_AppliesOptions() {
 	s.Require().NoError(err)
 	defer conn.Close()
 
-	_, err = testdata.NewQueryClient(conn).Echo(context.Background(), &testdata.EchoRequest{Message: "hello"})
+	// The server starts listening in a goroutine, so wait for it instead of
+	// failing the first call with "connection refused".
+	callCtx, callCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer callCancel()
+	_, err = testdata.NewQueryClient(conn).Echo(callCtx, &testdata.EchoRequest{Message: "hello"}, grpc.WaitForReady(true))
 	s.Require().Error(err)
 	s.Require().Contains(err.Error(), "larger than max")
 }

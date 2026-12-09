@@ -1,44 +1,23 @@
-// Package mldsa65 implements ML-DSA-65 (FIPS 204) keys for SDK accounts.
+// Package mldsa65 wraps the cometbft ML-DSA-65 key implementation so it
+// satisfies the cosmos-sdk crypto/types interfaces and can be registered with
+// the SDK codecs, keyring, and multisig machinery.
 //
-// Keys and signatures use the FIPS 204 packed encoding. The proto messages and
-// amino names match upstream cosmos-sdk v0.55, so wallets interoperate.
+// The on-wire encoding (PubKey / PrivKey proto messages, defined in
+// proto/cosmos/crypto/mldsa65/keys.proto) is a single `bytes key` field
+// holding the FIPS 204 packed key.
 package mldsa65
 
 import (
 	"bytes"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 
-	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/cometbft/cometbft/crypto"
+	mldsa "github.com/cometbft/cometbft/crypto/mldsa65"
 	"github.com/cometbft/cometbft/crypto/tmhash"
 
 	"github.com/cosmos/cosmos-sdk/codec"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
-)
-
-const (
-	// PrivKeySize is the size in bytes of a packed ML-DSA-65 private key.
-	PrivKeySize = mldsa65.PrivateKeySize
-	// PubKeySize is the size in bytes of a packed ML-DSA-65 public key.
-	PubKeySize = mldsa65.PublicKeySize
-	// SignatureSize is the size in bytes of an ML-DSA-65 signature.
-	SignatureSize = mldsa65.SignatureSize
-	// SeedSize is the size in bytes of the seed that derives a key pair.
-	SeedSize = mldsa65.SeedSize
-
-	// KeyType is the algorithm name of ML-DSA-65 keys.
-	KeyType = "ml_dsa_65"
-	// PrivKeyName is the amino route of the private key (same as upstream).
-	PrivKeyName = "cometbft/PrivKeyMlDsa65"
-	// PubKeyName is the amino route of the public key (same as upstream).
-	PubKeyName = "cometbft/PubKeyMlDsa65"
-)
-
-var (
-	errInvalidPrivKey = errors.New("invalid mldsa65 private key")
-	errInvalidPubKey  = errors.New("invalid mldsa65 public key")
 )
 
 // ===============================================================================================
@@ -50,98 +29,71 @@ var (
 	_ codec.AminoMarshaler = &PrivKey{}
 )
 
-// NewPrivateKeyFromBytes validates and wraps packed private key bytes.
+// NewPrivateKeyFromBytes validates and wraps the given private key bytes.
 func NewPrivateKeyFromBytes(bz []byte) (PrivKey, error) {
-	if _, err := parsePrivKey(bz); err != nil {
+	sk, err := mldsa.NewPrivKeyFromBytes(bz)
+	if err != nil {
 		return PrivKey{}, err
 	}
-	return PrivKey{Key: bytes.Clone(bz)}, nil
+	return PrivKey{Key: sk.Bytes()}, nil
 }
 
-// GenPrivKey generates a new private key from OS randomness.
+// GenPrivKey generates a fresh ML-DSA-65 private key using OS randomness.
 func GenPrivKey() (PrivKey, error) {
-	_, sk, err := mldsa65.GenerateKey(crypto.CReader())
+	sk, err := mldsa.GenPrivKey()
 	if err != nil {
 		return PrivKey{}, err
 	}
-	return privKeyFromCircl(sk)
+	return PrivKey{Key: sk.Bytes()}, nil
 }
 
-// GenPrivKeyFromSeed derives a private key from a 32-byte seed. The same seed
-// always gives the same key.
+// GenPrivKeyFromSeed deterministically derives an ML-DSA-65 private key from a
+// 32-byte seed (mldsa.SeedSize). The same seed always yields the same key,
+// which is what makes mnemonic-based account recovery possible.
 func GenPrivKeyFromSeed(seed []byte) (PrivKey, error) {
-	if len(seed) != SeedSize {
-		return PrivKey{}, fmt.Errorf("mldsa65: seed must be %d bytes, got %d", SeedSize, len(seed))
-	}
-	var s [SeedSize]byte
-	copy(s[:], seed)
-	_, sk := mldsa65.NewKeyFromSeed(&s)
-	return privKeyFromCircl(sk)
-}
-
-func privKeyFromCircl(sk *mldsa65.PrivateKey) (PrivKey, error) {
-	bz, err := sk.MarshalBinary()
+	sk, err := mldsa.GenPrivKeyFromSeed(seed)
 	if err != nil {
 		return PrivKey{}, err
 	}
-	return PrivKey{Key: bz}, nil
+	return PrivKey{Key: sk.Bytes()}, nil
 }
 
-func parsePrivKey(bz []byte) (*mldsa65.PrivateKey, error) {
-	if len(bz) != PrivKeySize {
-		return nil, errInvalidPrivKey
-	}
-	sk := new(mldsa65.PrivateKey)
-	if err := sk.UnmarshalBinary(bz); err != nil {
-		return nil, errInvalidPrivKey
-	}
-	return sk, nil
-}
-
-// Bytes returns the packed private key bytes.
+// Bytes returns the serialized private key bytes.
 func (privKey PrivKey) Bytes() []byte {
 	return privKey.Key
 }
 
-// PubKey returns the public key, or nil if the private key bytes are invalid.
+// PubKey returns the corresponding public key. Returns nil if the underlying
+// private key bytes cannot be parsed.
 func (privKey PrivKey) PubKey() cryptotypes.PubKey {
-	sk, err := parsePrivKey(privKey.Key)
+	sk, err := mldsa.NewPrivKeyFromBytes(privKey.Key)
 	if err != nil {
 		return nil
 	}
-	pk, ok := sk.Public().(*mldsa65.PublicKey)
+	pk, ok := sk.PubKey().(mldsa.PubKey)
 	if !ok {
 		return nil
 	}
-	bz, err := pk.MarshalBinary()
-	if err != nil {
-		return nil
-	}
-	return &PubKey{Key: bz}
+	return &PubKey{Key: pk.Bytes()}
 }
 
-// Equals reports whether other is an ML-DSA-65 key with the same bytes. It
-// compares the bytes in constant time.
+// Equals returns true if the other key is also ML-DSA-65 and the bytes match.
 func (privKey PrivKey) Equals(other cryptotypes.LedgerPrivKey) bool {
-	return privKey.Type() == other.Type() && subtle.ConstantTimeCompare(privKey.Bytes(), other.Bytes()) == 1
+	return privKey.Type() == other.Type() && bytes.Equal(privKey.Bytes(), other.Bytes())
 }
 
-// Type returns the algorithm name.
+// Type returns the algorithm identifier.
 func (PrivKey) Type() string {
-	return KeyType
+	return mldsa.KeyType
 }
 
-// Sign returns a deterministic ML-DSA-65 signature of msg with an empty context.
+// Sign produces a deterministic ML-DSA-65 signature over msg.
 func (privKey PrivKey) Sign(msg []byte) ([]byte, error) {
-	sk, err := parsePrivKey(privKey.Key)
+	sk, err := mldsa.NewPrivKeyFromBytes(privKey.Key)
 	if err != nil {
 		return nil, err
 	}
-	sig := make([]byte, SignatureSize)
-	if err := mldsa65.SignTo(sk, msg, nil, false, sig); err != nil {
-		return nil, err
-	}
-	return sig, nil
+	return sk.Sign(msg)
 }
 
 // MarshalAmino overrides Amino binary marshaling.
@@ -151,8 +103,8 @@ func (privKey PrivKey) MarshalAmino() ([]byte, error) {
 
 // UnmarshalAmino overrides Amino binary marshaling.
 func (privKey *PrivKey) UnmarshalAmino(bz []byte) error {
-	if len(bz) != PrivKeySize {
-		return errInvalidPrivKey
+	if len(bz) != mldsa.PrivKeySize {
+		return errors.New("invalid mldsa65 privkey size")
 	}
 	privKey.Key = bz
 	return nil
@@ -177,43 +129,48 @@ var (
 	_ codec.AminoMarshaler = &PubKey{}
 )
 
-// Address returns SHA256(pubkey) truncated to 20 bytes, as for ed25519 keys.
-// It panics if the key has the wrong length, like the other SDK key types.
+// Address returns the account/validator address: SHA256(pubkey) truncated to 20
+// bytes, matching the convention used by ed25519 keys. This scheme is valid for
+// both CometBFT validator addresses and SDK account addresses; it MUST NOT change
+// once accounts exist, as that would be a breaking change to derived addresses.
 func (pubKey PubKey) Address() crypto.Address {
-	if len(pubKey.Key) != PubKeySize {
-		panic(fmt.Sprintf("length of pubkey is incorrect, got: %d expected: %d", len(pubKey.Key), PubKeySize))
+	if len(pubKey.Key) != mldsa.PubKeySize {
+		panic(fmt.Sprintf("length of pubkey is incorrect, got: %d expected: %d", len(pubKey.Key), mldsa.PubKeySize))
 	}
+	// FIPS 204 packed encoding round-trips, so hashing the stored bytes matches
+	// what re-parsing then hashing would produce, without the expensive unpack.
+	// Mirrors CometBFT's mldsa65.PubKey.Address and the ed25519/secp256k1 keys.
 	return crypto.Address(tmhash.SumTruncated(pubKey.Key))
 }
 
-// VerifySignature reports whether sig is a valid signature of msg.
+// VerifySignature verifies the given signature against msg.
 func (pubKey PubKey) VerifySignature(msg, sig []byte) bool {
-	if len(sig) != SignatureSize || len(pubKey.Key) != PubKeySize {
+	if len(sig) != mldsa.SignatureSize {
 		return false
 	}
-	pk := new(mldsa65.PublicKey)
-	if err := pk.UnmarshalBinary(pubKey.Key); err != nil {
+	pk, err := mldsa.NewPubKeyFromBytes(pubKey.Key)
+	if err != nil {
 		return false
 	}
-	return mldsa65.Verify(pk, msg, nil, sig)
+	return pk.VerifySignature(msg, sig)
 }
 
-// Bytes returns the packed public key bytes.
+// Bytes returns the serialized public key bytes.
 func (pubKey PubKey) Bytes() []byte {
 	return pubKey.Key
 }
 
-// Type returns the algorithm name.
+// Type returns the algorithm identifier.
 func (PubKey) Type() string {
-	return KeyType
+	return mldsa.KeyType
 }
 
-// Equals reports whether other is an ML-DSA-65 key with the same bytes.
+// Equals returns true if the other key is also ML-DSA-65 and the bytes match.
 func (pubKey PubKey) Equals(other cryptotypes.PubKey) bool {
 	return pubKey.Type() == other.Type() && bytes.Equal(pubKey.Bytes(), other.Bytes())
 }
 
-// String returns the hex form of the public key.
+// String returns the hex representation of the public key.
 func (pubKey PubKey) String() string {
 	return fmt.Sprintf("PubKeyMlDsa65{%X}", pubKey.Key)
 }
@@ -225,8 +182,8 @@ func (pubKey PubKey) MarshalAmino() ([]byte, error) {
 
 // UnmarshalAmino overrides Amino binary marshaling.
 func (pubKey *PubKey) UnmarshalAmino(bz []byte) error {
-	if len(bz) != PubKeySize {
-		return errInvalidPubKey
+	if len(bz) != mldsa.PubKeySize {
+		return errors.New("invalid mldsa65 pubkey size")
 	}
 	pubKey.Key = bz
 	return nil

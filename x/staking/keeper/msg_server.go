@@ -66,6 +66,12 @@ func (k msgServer) CreateValidator(ctx context.Context, msg *types.MsgCreateVali
 		return nil, errorsmod.Wrapf(sdkerrors.ErrInvalidType, "Expecting cryptotypes.PubKey, got %T", pk)
 	}
 
+	// Reject consensus keys that must never join the validator set, before the
+	// address is derived from them and before any state is written.
+	if err := types.ValidateConsensusPubKey(pk); err != nil {
+		return nil, err
+	}
+
 	if _, err := k.GetValidatorByConsAddr(ctx, sdk.GetConsAddress(pk)); err == nil {
 		return nil, types.ErrValidatorPubKeyExists
 	}
@@ -102,12 +108,6 @@ func (k msgServer) CreateValidator(ctx context.Context, msg *types.MsgCreateVali
 				"got: %s, expected: %s", pk.Type(), cp.Validator.PubKeyTypes,
 			)
 		}
-	}
-
-	// Reject consensus keys that must never join the validator set, alongside
-	// the key-type check above and before any state is written.
-	if err := types.ValidateConsensusPubKey(pk); err != nil {
-		return nil, err
 	}
 
 	validator, err := types.NewValidator(msg.ValidatorAddress, pk, msg.Description)

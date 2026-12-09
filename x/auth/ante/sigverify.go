@@ -13,6 +13,8 @@ import (
 	storetypes "cosmossdk.io/store/types"
 	txsigning "cosmossdk.io/x/tx/signing"
 
+	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
+
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
@@ -33,7 +35,7 @@ var (
 	key                = make([]byte, secp256k1.PubKeySize)
 	simSecp256k1Pubkey = &secp256k1.PubKey{Key: key}
 	simSecp256k1Sig    [64]byte
-	simMlDsa65Sig      [mldsa65.SignatureSize]byte
+	simMlDsa65Sig      [cmtmldsa65.SignatureSize]byte
 )
 
 func init() {

@@ -5,6 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
+
 	"github.com/cosmos/cosmos-sdk/codec"
 	"github.com/cosmos/cosmos-sdk/codec/legacy"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
@@ -79,7 +81,7 @@ func TestHybridMultisigEncoding(t *testing.T) {
 	// Amino JSON (used by the keyring and legacy sign mode).
 	jsonBz, err := legacy.Cdc.MarshalJSON(pk)
 	require.NoError(t, err)
-	require.Contains(t, string(jsonBz), mldsa65.PubKeyName)
+	require.Contains(t, string(jsonBz), cmtmldsa65.PubKeyName)
 	var jsonPk cryptotypes.PubKey
 	require.NoError(t, legacy.Cdc.UnmarshalJSON(jsonBz, &jsonPk))
 	require.True(t, pk.Equals(jsonPk))

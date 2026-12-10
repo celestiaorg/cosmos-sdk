@@ -21,8 +21,8 @@ import (
 )
 
 // ImportConsKeyRotations restores consensus key rotation indexes and queues
-// from genesis.
-func (k Keeper) ImportConsKeyRotations(ctx context.Context, histories []types.ConsensusKeyRotationHistory, pending []types.PendingConsensusKeyRotation) error {
+// from genesis, scheduling pending rotations from initialHeight.
+func (k Keeper) ImportConsKeyRotations(ctx context.Context, initialHeight int64, histories []types.ConsensusKeyRotationHistory, pending []types.PendingConsensusKeyRotation) error {
 	store := k.storeService.OpenKVStore(ctx)
 
 	// the live cons addr of each validator that has a rotation pending apply,
@@ -52,7 +52,13 @@ func (k Keeper) ImportConsKeyRotations(ctx context.Context, histories []types.Co
 		if err := k.SetRotationLockedConsAddr(ctx, sdk.ConsAddress(newPubKey.Address()), valAddr, types.ConsAddrLockPendingTo); err != nil {
 			return err
 		}
-		if err := store.Set(types.GetConsKeyRotationApplyQueueKey(rotation.ApplyHeight, valAddr), newPubKeyBz); err != nil {
+		// The exported apply height assumes the chain restarts at the height
+		// after the export, which a restart at a later height breaks.
+		applyHeight := initialHeight + types.ConsensusUpdateDelay
+		if rotation.Effective {
+			applyHeight = initialHeight
+		}
+		if err := store.Set(types.GetConsKeyRotationApplyQueueKey(applyHeight, valAddr), newPubKeyBz); err != nil {
 			return err
 		}
 	}
@@ -292,7 +298,8 @@ func (k Keeper) ExportPendingConsKeyRotations(ctx context.Context, exportedIniti
 			return nil, err
 		}
 
-		if applyHeight > exportedInitialHeight {
+		effective := applyHeight <= exportedInitialHeight
+		if !effective {
 			// the old chain has already emitted the abci validator update, but
 			// that pending comet side transition is not part of app genesis.
 			// if we import the genesis without modifying the apply height,
@@ -307,6 +314,7 @@ func (k Keeper) ExportPendingConsKeyRotations(ctx context.Context, exportedIniti
 			ValidatorAddress: valAddrStr,
 			NewPubkey:        newPubKeyAny,
 			ApplyHeight:      applyHeight,
+			Effective:        effective,
 		})
 	}
 

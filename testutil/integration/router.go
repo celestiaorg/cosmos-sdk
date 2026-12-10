@@ -37,6 +37,8 @@ type App struct {
 	logger        log.Logger
 	moduleManager module.Manager
 	queryHelper   *baseapp.QueryServiceTestHelper
+
+	forwardFinalizeBlockHeader bool
 }
 
 // NewIntegrationApp creates an application for testing purposes. This application
@@ -70,11 +72,22 @@ func NewIntegrationApp(
 		return &cmtabcitypes.ResponseInitChain{}, nil
 	})
 
-	bApp.SetBeginBlocker(func(_ sdk.Context) (sdk.BeginBlock, error) {
-		return moduleManager.BeginBlock(sdkCtx)
+	integrationApp := &App{}
+
+	// Module state lives on the externally provided sdkCtx, so blockers run on
+	// it; tests that need height-aware blockers opt into the FinalizeBlock
+	// header.
+	blockerCtx := func(ctx sdk.Context) sdk.Context {
+		if integrationApp.forwardFinalizeBlockHeader {
+			return sdkCtx.WithBlockHeader(ctx.BlockHeader())
+		}
+		return sdkCtx
+	}
+	bApp.SetBeginBlocker(func(ctx sdk.Context) (sdk.BeginBlock, error) {
+		return moduleManager.BeginBlock(blockerCtx(ctx))
 	})
-	bApp.SetEndBlocker(func(_ sdk.Context) (sdk.EndBlock, error) {
-		return moduleManager.EndBlock(sdkCtx)
+	bApp.SetEndBlocker(func(ctx sdk.Context) (sdk.EndBlock, error) {
+		return moduleManager.EndBlock(blockerCtx(ctx))
 	})
 
 	router := baseapp.NewMsgServiceRouter()
@@ -107,13 +120,19 @@ func NewIntegrationApp(
 
 	ctx := sdkCtx.WithBlockHeader(cmtproto.Header{ChainID: appName, Time: sdkCtx.BlockTime()}).WithIsCheckTx(true)
 
-	return &App{
-		BaseApp:       bApp,
-		logger:        logger,
-		ctx:           ctx,
-		moduleManager: *moduleManager,
-		queryHelper:   baseapp.NewQueryServerTestHelper(ctx, interfaceRegistry),
-	}
+	integrationApp.BaseApp = bApp
+	integrationApp.logger = logger
+	integrationApp.ctx = ctx
+	integrationApp.moduleManager = *moduleManager
+	integrationApp.queryHelper = baseapp.NewQueryServerTestHelper(ctx, interfaceRegistry)
+
+	return integrationApp
+}
+
+// SetFinalizeBlockHeaderForwarding makes begin and end blockers receive the
+// header from FinalizeBlock.
+func (app *App) SetFinalizeBlockHeaderForwarding(enabled bool) {
+	app.forwardFinalizeBlockHeader = enabled
 }
 
 // RunMsg provides the ability to run a message and return the response.

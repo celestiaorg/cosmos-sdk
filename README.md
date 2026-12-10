@@ -37,6 +37,18 @@ Choose the higher level when unsure. A small diff can still need deep review. CI
 
 Dependabot defaults to `[high]` for production Go module dependencies (security updates only) and `[medium]` for GitHub Actions and test or tooling modules. Maintainers should confirm the level and add it to the PR description with a brief explanation.
 
+## Branches
+
+`main` is the development line for the next celestia-app major version. Release branches are cut from `main` and take backports of fixes that also apply to the celestia-app versions they serve. To backport a PR that targets `main`, add its `backport:<version>` label (for example `backport:v0.53.x-celestia`) and Mergify opens the backport PR once it merges.
+
+| Branch                     | Releases   | Used by celestia-app   |
+|----------------------------|------------|------------------------|
+| `main`                     | unreleased | `main`                 |
+| `release/v0.53.x-celestia` | `v0.53.x`  | `v12.x`                |
+| `release/v0.52.x-celestia` | `v0.52.x`  | `v7.x` through `v11.x` |
+
+The `replace` directives in [celestia-app's `go.mod`](https://github.com/celestiaorg/celestia-app/blob/main/go.mod) are the source of truth for which cosmos-sdk version a celestia-app branch uses.
+
 ## Audits
 
 | Date       | Auditor                                       | Version                                                                                              | Report                              |

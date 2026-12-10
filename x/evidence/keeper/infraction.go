@@ -30,14 +30,25 @@ func (k Keeper) handleEquivocationEvidence(ctx context.Context, evidence *types.
 	logger := k.Logger(ctx)
 	consAddr := evidence.GetConsensusAddress(k.stakingKeeper.ConsensusAddressCodec())
 
+	// currentConsAddr keys the slashing state; consAddr is the address the
+	// evidence names, which may be a key the validator has rotated away from.
+	currentConsAddr := consAddr
+
 	validator, err := k.stakingKeeper.ValidatorByConsAddr(ctx, consAddr)
-	if err != nil {
-		if errors.Is(err, stakingtypes.ErrNoValidatorFound) {
-			// The validator's record was deleted (e.g. it fully unbonded).
-			// Ignore the evidence.
-			logger.Error(fmt.Sprintf("ignore evidence; validator %s not found", consAddr))
-			return nil
+	if errors.Is(err, stakingtypes.ErrNoValidatorFound) {
+		validator, err = k.stakingKeeper.ValidatorByHistoricalConsAddr(ctx, consAddr)
+		if err == nil {
+			currentConsAddr, err = validator.GetConsAddr()
 		}
+	}
+	if errors.Is(err, stakingtypes.ErrNoValidatorFound) {
+		// No live or historical validator owns this address: it is unknown, or
+		// the validator's record was deleted (e.g. it fully unbonded). Ignore
+		// the evidence.
+		logger.Error(fmt.Sprintf("ignore evidence; validator %s not found", consAddr))
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	if validator == nil || validator.IsUnbonded() {
@@ -47,7 +58,7 @@ func (k Keeper) handleEquivocationEvidence(ctx context.Context, evidence *types.
 	}
 
 	if len(validator.GetOperator()) != 0 {
-		if _, err := k.slashingKeeper.GetPubkey(ctx, consAddr.Bytes()); err != nil {
+		if _, err := k.slashingKeeper.GetPubkey(ctx, currentConsAddr.Bytes()); err != nil {
 			// Ignore evidence that cannot be handled.
 			//
 			// NOTE: We used to panic with:
@@ -86,15 +97,16 @@ func (k Keeper) handleEquivocationEvidence(ctx context.Context, evidence *types.
 		}
 	}
 
-	if ok := k.slashingKeeper.HasValidatorSigningInfo(ctx, consAddr); !ok {
-		panic(fmt.Sprintf("expected signing info for validator %s but not found", consAddr))
+	if ok := k.slashingKeeper.HasValidatorSigningInfo(ctx, currentConsAddr); !ok {
+		panic(fmt.Sprintf("expected signing info for validator %s but not found", currentConsAddr))
 	}
 
 	// ignore if the validator is already tombstoned
-	if k.slashingKeeper.IsTombstoned(ctx, consAddr) {
+	if k.slashingKeeper.IsTombstoned(ctx, currentConsAddr) {
 		logger.Info(
 			"ignored equivocation; validator already tombstoned",
-			"validator", consAddr,
+			"validator", currentConsAddr,
+			"evidence_validator", consAddr,
 			"infraction_height", infractionHeight,
 			"infraction_time", infractionTime,
 		)
@@ -103,7 +115,8 @@ func (k Keeper) handleEquivocationEvidence(ctx context.Context, evidence *types.
 
 	logger.Info(
 		"confirmed equivocation",
-		"validator", consAddr,
+		"validator", currentConsAddr,
+		"evidence_validator", consAddr,
 		"infraction_height", infractionHeight,
 		"infraction_time", infractionTime,
 	)
@@ -127,7 +140,7 @@ func (k Keeper) handleEquivocationEvidence(ctx context.Context, evidence *types.
 
 	err = k.slashingKeeper.SlashWithInfractionReason(
 		ctx,
-		consAddr,
+		currentConsAddr,
 		slashFractionDoubleSign,
 		evidence.GetValidatorPower(), distributionHeight,
 		stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN,
@@ -139,18 +152,18 @@ func (k Keeper) handleEquivocationEvidence(ctx context.Context, evidence *types.
 	// Jail the validator if not already jailed. This will begin unbonding the
 	// validator if not already unbonding (tombstoned).
 	if !validator.IsJailed() {
-		err = k.slashingKeeper.Jail(ctx, consAddr)
+		err = k.slashingKeeper.Jail(ctx, currentConsAddr)
 		if err != nil {
 			return err
 		}
 	}
 
-	err = k.slashingKeeper.JailUntil(ctx, consAddr, types.DoubleSignJailEndTime)
+	err = k.slashingKeeper.JailUntil(ctx, currentConsAddr, types.DoubleSignJailEndTime)
 	if err != nil {
 		return err
 	}
 
-	err = k.slashingKeeper.Tombstone(ctx, consAddr)
+	err = k.slashingKeeper.Tombstone(ctx, currentConsAddr)
 	if err != nil {
 		return err
 	}

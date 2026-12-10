@@ -1,3 +1,21 @@
 merge_queue:
   status_comments: none
   queue_controls_comment: false
+
+pull_request_rules:
+  - name: backport patches to release/v0.53.x-celestia
+    conditions:
+      - base=main
+      - label=backport:v0.53.x-celestia
+    actions:
+      backport:
+        branches:
+          - release/v0.53.x-celestia
+  - name: backport patches to release/v0.52.x-celestia
+    conditions:
+      - base=main
+      - label=backport:v0.52.x-celestia
+    actions:
+      backport:
+        branches:
+          - release/v0.52.x-celestia

@@ -19,6 +19,7 @@ type (
 	StakingKeeper interface {
 		ConsensusAddressCodec() address.Codec
 		ValidatorByConsAddr(context.Context, sdk.ConsAddress) (stakingtypes.ValidatorI, error)
+		ValidatorByHistoricalConsAddr(context.Context, sdk.ConsAddress) (stakingtypes.Validator, error)
 		GetParams(ctx context.Context) (params stakingtypes.Params, err error)
 	}
 

@@ -36,6 +36,7 @@ func TestMigrateJSON(t *testing.T) {
 
 	// Make sure about new param MinCommissionRate.
 	expected := `{
+	"consensus_key_rotation_history": [],
 	"delegations": [],
 	"exported": false,
 	"last_total_power": "0",
@@ -44,11 +45,16 @@ func TestMigrateJSON(t *testing.T) {
 	"params": {
 		"bond_denom": "stake",
 		"historical_entries": 10000,
+		"key_rotation_fee": {
+			"amount": "1000000",
+			"denom": "stake"
+		},
 		"max_entries": 7,
 		"max_validators": 100,
 		"min_commission_rate": "0.000000000000000000",
 		"unbonding_time": "1814400s"
 	},
+	"pending_consensus_key_rotations": [],
 	"redelegations": [],
 	"unbonding_delegations": [],
 	"unbonding_ids": [],

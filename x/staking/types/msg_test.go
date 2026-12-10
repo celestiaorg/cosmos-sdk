@@ -8,9 +8,11 @@ import (
 	"cosmossdk.io/math"
 
 	"github.com/cosmos/cosmos-sdk/codec"
+	addresscodec "github.com/cosmos/cosmos-sdk/codec/address"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	cryptocodec "github.com/cosmos/cosmos-sdk/crypto/codec"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/staking/types"
@@ -48,4 +50,17 @@ func TestMsgDecode(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, msg.Value.IsEqual(msg2.Value))
 	require.True(t, msg.Pubkey.Equal(msg2.Pubkey))
+}
+func TestMsgRotateConsPubKeyValidate(t *testing.T) {
+	valid, err := types.NewMsgRotateConsPubKey(valAddr1.String(), pk2)
+	require.NoError(t, err)
+	require.NoError(t, valid.Validate(addresscodec.NewBech32Codec("cosmosvaloper")))
+}
+
+func TestValidateConsensusPubKeyType(t *testing.T) {
+	require.NoError(t, types.ValidateConsensusPubKeyType(pk1, []string{pk1.Type()}))
+
+	unsupported := secp256k1.GenPrivKey().PubKey()
+	err := types.ValidateConsensusPubKeyType(unsupported, []string{pk1.Type()})
+	require.ErrorIs(t, err, types.ErrValidatorPubKeyTypeNotSupported)
 }

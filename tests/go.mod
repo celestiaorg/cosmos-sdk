@@ -20,7 +20,7 @@ require (
 	github.com/cosmos/cosmos-db v1.1.1
 	github.com/cosmos/cosmos-proto v1.0.0-beta.5
 	// this version is not used as it is always replaced by the latest Cosmos SDK version
-	github.com/cosmos/cosmos-sdk v0.50.8
+	github.com/cosmos/cosmos-sdk v0.50.14
 	github.com/cosmos/gogoproto v1.7.2
 	github.com/golang/mock v1.6.0
 	github.com/spf13/cobra v1.10.2
@@ -241,7 +241,10 @@ require (
 // replace (
 // 	<temporary replace>
 // )
-replace cosmossdk.io/x/upgrade => ../x/upgrade
+replace (
+	cosmossdk.io/x/evidence => ../x/evidence
+	cosmossdk.io/x/upgrade => ../x/upgrade
+)
 
 // Below are the long-lived replace for tests.
 replace (

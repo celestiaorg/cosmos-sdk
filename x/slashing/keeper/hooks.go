@@ -44,6 +44,28 @@ func (h Hooks) AfterValidatorBonded(ctx context.Context, consAddr sdk.ConsAddres
 	return h.k.SetValidatorSigningInfo(ctx, consAddr, signingInfo)
 }
 
+// AfterValidatorConsKeyUpdated moves signing state to the new consensus key.
+func (h Hooks) AfterValidatorConsKeyUpdated(ctx context.Context, oldConsAddr, newConsAddr sdk.ConsAddress, valAddr sdk.ValAddress) error {
+	validator, err := h.k.sk.Validator(ctx, valAddr)
+	if err != nil {
+		return err
+	}
+	consPk, err := validator.ConsPubKey()
+	if err != nil {
+		return err
+	}
+	if err := h.k.AddPubkey(ctx, consPk); err != nil {
+		return err
+	}
+	if err := h.k.deleteAddrPubkeyRelation(ctx, crypto.Address(oldConsAddr)); err != nil {
+		return err
+	}
+	if err := h.k.MoveValidatorSigningInfo(ctx, oldConsAddr, newConsAddr); err != nil {
+		return err
+	}
+	return h.k.MoveMissedBlockBitmap(ctx, oldConsAddr, newConsAddr)
+}
+
 // AfterValidatorRemoved deletes the address-pubkey relation when a validator is removed,
 func (h Hooks) AfterValidatorRemoved(ctx context.Context, consAddr sdk.ConsAddress, _ sdk.ValAddress) error {
 	return h.k.deleteAddrPubkeyRelation(ctx, crypto.Address(consAddr))

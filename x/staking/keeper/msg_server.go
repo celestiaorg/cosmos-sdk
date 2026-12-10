@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -72,8 +73,21 @@ func (k msgServer) CreateValidator(ctx context.Context, msg *types.MsgCreateVali
 		return nil, err
 	}
 
-	if _, err := k.GetValidatorByConsAddr(ctx, sdk.GetConsAddress(pk)); err == nil {
+	consAddr := sdk.GetConsAddress(pk)
+	locked, err := k.IsConsAddrLockedByRotation(ctx, consAddr)
+	if err != nil {
+		return nil, err
+	}
+	if locked {
+		return nil, types.ErrConsensusPubKeyInRotationHistory
+	}
+
+	_, err = k.GetValidatorByConsAddr(ctx, consAddr)
+	if err == nil {
 		return nil, types.ErrValidatorPubKeyExists
+	}
+	if !errors.Is(err, types.ErrNoValidatorFound) {
+		return nil, err
 	}
 
 	bondDenom, err := k.BondDenom(ctx)
@@ -94,19 +108,8 @@ func (k msgServer) CreateValidator(ctx context.Context, msg *types.MsgCreateVali
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	cp := sdkCtx.ConsensusParams()
 	if cp.Validator != nil {
-		pkType := pk.Type()
-		hasKeyType := false
-		for _, keyType := range cp.Validator.PubKeyTypes {
-			if pkType == keyType {
-				hasKeyType = true
-				break
-			}
-		}
-		if !hasKeyType {
-			return nil, errorsmod.Wrapf(
-				types.ErrValidatorPubKeyTypeNotSupported,
-				"got: %s, expected: %s", pk.Type(), cp.Validator.PubKeyTypes,
-			)
+		if err := types.ValidateConsensusPubKeyType(pk, cp.Validator.PubKeyTypes); err != nil {
+			return nil, err
 		}
 	}
 
@@ -620,4 +623,129 @@ func (k msgServer) UpdateParams(ctx context.Context, msg *types.MsgUpdateParams)
 	}
 
 	return &types.MsgUpdateParamsResponse{}, nil
+}
+
+// RotateConsPubKey defines a method for changing a validators consensus key to
+// a new key.
+func (k msgServer) RotateConsPubKey(ctx context.Context, msg *types.MsgRotateConsPubKey) (*types.MsgRotateConsPubKeyResponse, error) {
+	if err := msg.Validate(k.validatorAddressCodec); err != nil {
+		return nil, err
+	}
+
+	newPk := msg.NewPubkey.GetCachedValue().(cryptotypes.PubKey)
+
+	// Reject consensus keys that must never join the validator set, before the
+	// address is derived from them and before any state is written.
+	if err := types.ValidateConsensusPubKey(newPk); err != nil {
+		return nil, err
+	}
+	newConsAddr := sdk.ConsAddress(newPk.Address())
+
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	if cp := sdkCtx.ConsensusParams(); cp.Validator != nil {
+		if err := types.ValidateConsensusPubKeyType(newPk, cp.Validator.PubKeyTypes); err != nil {
+			return nil, err
+		}
+	}
+
+	// reject a key locked by a rotation, either because some validator
+	// rotated away from it inside the unbonding window or because some
+	// validator already has a pending rotation targeting it
+	locked, err := k.IsConsAddrLockedByRotation(ctx, newConsAddr)
+	if err != nil {
+		return nil, err
+	}
+	if locked {
+		return nil, types.ErrConsensusPubKeyInRotationHistory
+	}
+
+	// reject a key currently in use by some validator
+	existing, err := k.GetValidatorByConsAddr(ctx, newConsAddr)
+	if err != nil && !errors.Is(err, types.ErrNoValidatorFound) {
+		return nil, err
+	}
+	if err == nil && existing.OperatorAddress != "" {
+		return nil, types.ErrConsensusPubKeyAlreadyUsedForValidator
+	}
+
+	valAddr, err := k.validatorAddressCodec.StringToBytes(msg.ValidatorAddress)
+	if err != nil {
+		return nil, sdkerrors.ErrInvalidAddress.Wrapf("invalid validator address: %s", err)
+	}
+	validator, err := k.GetValidator(ctx, valAddr)
+	if err != nil {
+		return nil, err
+	}
+
+	if validator.IsJailed() {
+		return nil, errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "validator is jailed")
+	}
+
+	// shouldnt ever happen
+	oldPk, ok := validator.ConsensusPubkey.GetCachedValue().(cryptotypes.PubKey)
+	if !ok {
+		return nil, errorsmod.Wrapf(sdkerrors.ErrInvalidType, "expecting cryptotypes.PubKey for validator's current key, got %T", validator.ConsensusPubkey.GetCachedValue())
+	}
+
+	// enforce the one rotation per validator limit inside the unbonding window
+	hasRotated, err := k.HasConsKeyRotationInUnbondingWindow(ctx, valAddr)
+	if err != nil {
+		return nil, err
+	}
+	if hasRotated {
+		return nil, types.ErrExceedingMaxConsPubKeyRotations
+	}
+
+	// route the rotation fee through the dedicated key rotation fee pool
+	// module account before burning. The pool is a burner module account so
+	// the fee is fully removed from supply and never mingles with bonded or
+	// unbonded staking balances.
+	keyRotationFee, err := k.KeyRotationFee(ctx)
+	if err != nil {
+		return nil, err
+	}
+	feeCoins := sdk.NewCoins(keyRotationFee)
+	if err := k.bankKeeper.SendCoinsFromAccountToModule(ctx, sdk.AccAddress(valAddr), types.KeyRotationFeePoolName, feeCoins); err != nil {
+		return nil, err
+	}
+	if err := k.bankKeeper.BurnCoins(ctx, types.KeyRotationFeePoolName, feeCoins); err != nil {
+		return nil, err
+	}
+
+	maturesAt, err := k.RotationMaturityTime(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// Note the evidence expiry time is calculated strictly at the time of the
+	// rotation. The parameters around how long evidence is valid may change
+	// mid rotation, however these rotation evidence expiry values are never
+	// updated once set. If chains choose to modify these parameters while
+	// rotations are in progress (specifically extending the period where
+	// evidence is admissible), validators that have rotated their keys will
+	// not be able to be slashed for equivocations committed when using their
+	// old keys.
+	evidenceExpiry, err := k.RotationEvidenceExpiry(ctx, valAddr)
+	if err != nil {
+		return nil, err
+	}
+
+	// record the key rotation in the store
+	if err := k.SetConsKeyRotationWithExpirations(ctx, valAddr, oldPk, newPk, maturesAt, evidenceExpiry); err != nil {
+		return nil, err
+	}
+
+	attrs := []sdk.Attribute{
+		sdk.NewAttribute(types.AttributeKeyApplyHeight, strconv.FormatInt(rotationApplyHeight(ctx), 10)),
+		sdk.NewAttribute(types.AttributeKeyMaturityTime, maturesAt.Format(time.RFC3339)),
+		sdk.NewAttribute(types.AttributeKeyEvidenceExpiryTime, evidenceExpiry.ExpiryTime.Format(time.RFC3339)),
+		sdk.NewAttribute(types.AttributeKeyEvidenceExpiryHeight, strconv.FormatInt(evidenceExpiry.ExpiryHeight, 10)),
+		sdk.NewAttribute(types.AttributeKeyFeeBurned, keyRotationFee.String()),
+	}
+	err = k.emitConsKeyRotationEvent(ctx, types.EventTypeRotateConsPubKey, valAddr, sdk.ConsAddress(oldPk.Address()), newConsAddr, attrs...)
+	if err != nil {
+		return nil, err
+	}
+
+	return &types.MsgRotateConsPubKeyResponse{}, nil
 }

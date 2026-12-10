@@ -43,6 +43,21 @@ func (k Keeper) mustGetValidator(ctx context.Context, addr sdk.ValAddress) types
 	return validator
 }
 
+// ValidatorByHistoricalConsAddr resolves a consensus address that a validator
+// rotated away from and that is still retained for historical infractions. It
+// intentionally does not fall back to the live consensus address index.
+func (k Keeper) ValidatorByHistoricalConsAddr(ctx context.Context, historicalConsAddr sdk.ConsAddress) (types.Validator, error) {
+	kind, valAddr, found, err := k.GetRotationLockedConsAddr(ctx, historicalConsAddr)
+	if err != nil {
+		return types.Validator{}, err
+	}
+	if !found || kind != types.ConsAddrLockRotatedFrom {
+		return types.Validator{}, types.ErrNoValidatorFound
+	}
+
+	return k.GetValidator(ctx, valAddr)
+}
+
 // GetValidatorByConsAddr gets a single validator by consensus address
 func (k Keeper) GetValidatorByConsAddr(ctx context.Context, consAddr sdk.ConsAddress) (validator types.Validator, err error) {
 	store := k.storeService.OpenKVStore(ctx)

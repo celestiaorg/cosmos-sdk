@@ -75,6 +75,7 @@ func setupMockKeepers(ctrl *gomock.Controller) (*stakingtestutil.MockAccountKeep
 	notBondedAcc := authtypes.NewEmptyModuleAccount(stakingtypes.NotBondedPoolName)
 	accountKeeper.EXPECT().GetModuleAddress(stakingtypes.BondedPoolName).Return(bondedAcc.GetAddress()).AnyTimes()
 	accountKeeper.EXPECT().GetModuleAddress(stakingtypes.NotBondedPoolName).Return(notBondedAcc.GetAddress()).AnyTimes()
+	accountKeeper.EXPECT().GetModuleAddress(stakingtypes.KeyRotationFeePoolName).Return(keyRotationFeeAcc.GetAddress()).AnyTimes()
 	accountKeeper.EXPECT().AddressCodec().Return(address.NewBech32Codec("cosmos")).AnyTimes()
 
 	bankKeeper := stakingtestutil.NewMockBankKeeper(ctrl)

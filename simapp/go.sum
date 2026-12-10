@@ -156,8 +156,8 @@ github.com/bytedance/sonic v1.5.0/go.mod h1:ED5hyg4y6t3/9Ku1R6dU/4KyJ48DZ4jPhfY1
 github.com/bytedance/sonic v1.9.1 h1:6iJ6NqdoxCDr6mbY8h18oSO+cShGSMRGCEo7F2h0x8s=
 github.com/bytedance/sonic v1.9.1/go.mod h1:i736AoUSYt75HyZLoJW9ERYxcy6eaN6h4BZXU064P/U=
 github.com/casbin/casbin/v2 v2.1.2/go.mod h1:YcPU1XXisHhLzuxH9coDNf2FbKpjGlbCg3n9yuLkIJQ=
-github.com/celestiaorg/celestia-core v1.54.0-tm-v0.38.17.0.20261204143624-1c3b3379d9d1 h1:bGDteClDrQnFNsO7S/a3S5CC6zzbbAsJqfbcS4C67Dg=
-github.com/celestiaorg/celestia-core v1.54.0-tm-v0.38.17.0.20261204143624-1c3b3379d9d1/go.mod h1:X86vd3FUKrquLGByz4sNn1xLG7THMYNYr5NlJuOxR0Q=
+github.com/celestiaorg/celestia-core v1.54.0-tm-v0.38.17.0.20261209103138-02363d0d81e7 h1:wnIzrZ098jbslf+Id9tJzy3nYxx5Jmxsh74kNsqOmxA=
+github.com/celestiaorg/celestia-core v1.54.0-tm-v0.38.17.0.20261209103138-02363d0d81e7/go.mod h1:X86vd3FUKrquLGByz4sNn1xLG7THMYNYr5NlJuOxR0Q=
 github.com/celestiaorg/go-square/v4 v4.3.2 h1:qKWWUxvTkSYQJAztz2ngMUq/0UgxCUPBNp4ZmIYqvDg=
 github.com/celestiaorg/go-square/v4 v4.3.2/go.mod h1:dDGhn7MtKnfJApAqaUsANJtSsEZNmMkyRSOIY3LI5mQ=
 github.com/celestiaorg/nmt v0.24.6 h1:aXNgcglRquAjoMnGFbw5lFeOQUVwy8Mx/sO140020WY=

@@ -229,7 +229,7 @@ replace (
 	cosmossdk.io/api => ../../api
 	cosmossdk.io/log => ../../log
 	cosmossdk.io/store => ../../store
-	github.com/cometbft/cometbft => github.com/celestiaorg/celestia-core v1.54.0-tm-v0.38.17.0.20261204143624-1c3b3379d9d1
+	github.com/cometbft/cometbft => github.com/celestiaorg/celestia-core v1.54.0-tm-v0.38.17.0.20261209103138-02363d0d81e7
 
 	github.com/cosmos/cosmos-sdk => ../../.
 )

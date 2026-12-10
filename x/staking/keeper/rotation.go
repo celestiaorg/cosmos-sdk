@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,348 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/staking/types"
 )
+
+// ImportConsKeyRotations restores consensus key rotation indexes and queues
+// from genesis.
+func (k Keeper) ImportConsKeyRotations(ctx context.Context, histories []types.ConsensusKeyRotationHistory, pending []types.PendingConsensusKeyRotation) error {
+	store := k.storeService.OpenKVStore(ctx)
+
+	// the live cons addr of each validator that has a rotation pending apply,
+	// used below to pick out which of its history records that rotation is
+	// moving away from. A nil value means the validator no longer exists.
+	pendingLiveConsAddr := make(map[string]sdk.ConsAddress, len(pending))
+	for _, rotation := range pending {
+		valAddr, err := k.validatorAddressCodec.StringToBytes(rotation.ValidatorAddress)
+		if err != nil {
+			return err
+		}
+		liveConsAddr, err := k.validatorConsAddr(ctx, valAddr)
+		if err != nil {
+			return err
+		}
+		pendingLiveConsAddr[string(valAddr)] = liveConsAddr
+
+		var newPubKey cryptotypes.PubKey
+		if err := k.cdc.UnpackAny(rotation.NewPubkey, &newPubKey); err != nil {
+			return err
+		}
+		newPubKeyBz, err := k.cdc.MarshalInterface(newPubKey)
+		if err != nil {
+			return err
+		}
+
+		if err := k.SetRotationLockedConsAddr(ctx, sdk.ConsAddress(newPubKey.Address()), valAddr, types.ConsAddrLockPendingTo); err != nil {
+			return err
+		}
+		if err := store.Set(types.GetConsKeyRotationApplyQueueKey(rotation.ApplyHeight, valAddr), newPubKeyBz); err != nil {
+			return err
+		}
+	}
+
+	for _, history := range histories {
+		valAddr, err := k.validatorAddressCodec.StringToBytes(history.ValidatorAddress)
+		if err != nil {
+			return err
+		}
+
+		// reconstruct the re-rotation rate-limit gate, present only while it is
+		// still inside the unbonding window.
+		if !history.MaturityTime.IsZero() {
+			if err := store.Set(types.GetConsKeyRotationQueueKey(history.MaturityTime, valAddr), []byte{}); err != nil {
+				return err
+			}
+			if err := store.Set(types.GetValidatorConsKeyRotationKey(valAddr), []byte{}); err != nil {
+				return err
+			}
+		}
+
+		// reconstruct the historical evidence lock and its retirement queue
+		// entry.
+		//
+		// NOTE: EvidenceExpiryHeight is an absolute height, a zero-height export
+		// does not rebase it, so on a reset chain the height window never closes
+		// and the lock is retained until the preset absolute block height is
+		// reached. This is an accepted design decision as zero-height exports
+		// should be rare, and even more so with pending rotations happening during
+		// them. The outcome is that a historical cons addr is locked for longer
+		// than necessary. A chain operator can manually edit the exported genesis
+		// file to unlock them on import if required.
+		if history.OldConsensusAddress != "" {
+			oldConsAddr, err := k.consensusAddressCodec.StringToBytes(history.OldConsensusAddress)
+			if err != nil {
+				return err
+			}
+
+			// a validator can hold both an applied rotation whose old key
+			// still admits evidence and a rotation that has not applied yet.
+
+			// pendingLiveConsAddr is populated when iterating over pending
+			// rotations, check this validator that has a historical rotation,
+			// also has a pending rotation.
+			liveConsAddr, hasPendingRotation := pendingLiveConsAddr[string(valAddr)]
+
+			// the pending rotation for this validator has not swapped the
+			// validator's key yet, so check if the key in this history entry is
+			// the one that is currently live.
+			//
+			// history records are written at rotation submit time, so this is
+			// true only for a record whose rotation was exported before it
+			// reached its apply height. It is false for the validator's other
+			// records, whose rotations already applied and moved the live key on.
+			isPendingRotationKey := hasPendingRotation && bytes.Equal(liveConsAddr, oldConsAddr)
+
+			// a validator removed before its rotation applied keeps its pending
+			// entry but has no live key left to compare against, so we cannot
+			// tell its records apart and mark them all PendingFrom.
+			//
+			// on the live chain its applied records stay RotatedFrom, so evidence
+			// against those keys still reaches a validator later recreated at the
+			// same operator address. After this import it does not. Accepted, as
+			// it needs a genesis restart within the two blocks the rotation is
+			// pending, and genesis does not record the lock kind.
+			liveKeyUnknown := hasPendingRotation && liveConsAddr == nil
+
+			kind := types.ConsAddrLockRotatedFrom
+			if isPendingRotationKey || liveKeyUnknown {
+				kind = types.ConsAddrLockPendingFrom
+			}
+			if err := k.SetRotationLockedConsAddr(ctx, oldConsAddr, valAddr, kind); err != nil {
+				return err
+			}
+
+			record := types.ConsKeyEvidenceExpiry{
+				ValidatorAddress: valAddr,
+				ExpiryTime:       history.EvidenceExpiryTime,
+				ExpiryHeight:     history.EvidenceExpiryHeight,
+			}
+			bz, err := k.cdc.Marshal(&record)
+			if err != nil {
+				return err
+			}
+			if err := store.Set(types.GetConsKeyEvidenceExpiryQueueKey(history.EvidenceExpiryTime, oldConsAddr), bz); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// validatorConsAddr returns the validator's live consensus address, or nil if
+// the validator no longer exists.
+func (k Keeper) validatorConsAddr(ctx context.Context, valAddr sdk.ValAddress) (sdk.ConsAddress, error) {
+	validator, err := k.GetValidator(ctx, valAddr)
+	if err != nil {
+		if errors.Is(err, types.ErrNoValidatorFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return validator.GetConsAddr()
+}
+
+// ExportConsKeyRotationHistory returns one record per rotated-away consensus key
+// whose evidence lock has not yet been retired, plus each validator's still
+// active re-rotation gate maturity. It walks the evidence-lock retirement queue
+// because that outlives the unbonding-keyed maturity queue.
+func (k Keeper) ExportConsKeyRotationHistory(ctx context.Context) (histories []types.ConsensusKeyRotationHistory, err error) {
+	// gate maturities are keyed per validator; collect them so each is emitted
+	// once, attached to the validator's first evidence-lock record below. Every
+	// active gate has an evidence-lock entry (both are written at rotation and
+	// the evidence lock always outlives the gate), so none is left unattached.
+	gateMaturity, err := k.consKeyRotationGateMaturities(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	store := k.storeService.OpenKVStore(ctx)
+	iterator, err := store.Iterator(types.ConsKeyEvidenceExpiryQueueKey, storetypes.PrefixEndBytes(types.ConsKeyEvidenceExpiryQueueKey))
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		err = errors.Join(err, iterator.Close())
+	}()
+
+	for ; iterator.Valid(); iterator.Next() {
+		// expiry_time is the queue key and is duplicated inside the record, so
+		// read it from the record below.
+		_, oldConsAddr, err := types.ParseConsKeyEvidenceExpiryQueueKey(iterator.Key())
+		if err != nil {
+			return nil, err
+		}
+		var record types.ConsKeyEvidenceExpiry
+		if err := k.cdc.Unmarshal(iterator.Value(), &record); err != nil {
+			return nil, err
+		}
+
+		valAddrStr, err := k.validatorAddressCodec.BytesToString(record.ValidatorAddress)
+		if err != nil {
+			return nil, err
+		}
+		oldConsAddrStr, err := k.consensusAddressCodec.BytesToString(oldConsAddr)
+		if err != nil {
+			return nil, err
+		}
+
+		// attach the validator's gate maturity to its first record and clear it
+		// so the gate is reconstructed once on import. A zero time means the gate
+		// has already been retired.
+		//
+		// the reason we are doing this is because we may have multiple
+		// evidence expiry gates for a single validator, if they have rotated
+		// in multiple non overlapping unbonding periods that all fall within a
+		// single evidence expiry window. however they will still only ever
+		// have a single rotation within an unbonding period happening at a
+		// time. thus we recreate this relationship in the genesis export by
+		// having multiple ConsensusKeyRotationHistory entries (for the
+		// multiple evidence expiries we may be tracking for a validator), but
+		// only one will carry a non zero MaturityTime, to represent the single
+		// maturity lock that the validator is awaiting expiry on.
+		maturity := gateMaturity[valAddrStr]
+		delete(gateMaturity, valAddrStr)
+
+		histories = append(histories, types.ConsensusKeyRotationHistory{
+			ValidatorAddress:     valAddrStr,
+			OldConsensusAddress:  oldConsAddrStr,
+			MaturityTime:         maturity,
+			EvidenceExpiryTime:   record.ExpiryTime,
+			EvidenceExpiryHeight: record.ExpiryHeight,
+		})
+	}
+
+	return histories, nil
+}
+
+// consKeyRotationGateMaturities returns each validator's re-rotation rate-limit
+// maturity from the unbonding-keyed maturity queue.
+func (k Keeper) consKeyRotationGateMaturities(ctx context.Context) (maturities map[string]time.Time, err error) {
+	store := k.storeService.OpenKVStore(ctx)
+	iterator, err := store.Iterator(types.ConsKeyRotationQueueKey, storetypes.PrefixEndBytes(types.ConsKeyRotationQueueKey))
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		err = errors.Join(err, iterator.Close())
+	}()
+
+	maturities = make(map[string]time.Time)
+	for ; iterator.Valid(); iterator.Next() {
+		maturity, valAddr, err := types.ParseConsKeyRotationQueueKey(iterator.Key())
+		if err != nil {
+			return nil, err
+		}
+		valAddrStr, err := k.validatorAddressCodec.BytesToString(valAddr)
+		if err != nil {
+			return nil, err
+		}
+		maturities[valAddrStr] = maturity
+	}
+
+	return maturities, nil
+}
+
+// ExportPendingConsKeyRotations returns consensus key rotations whose deferred
+// SDK side state update has not been applied yet. Rotations that are not
+// active at exportedInitialHeight are pushed forward so an imported chain can
+// reemit their validator update before applying the SDK side key swap.
+func (k Keeper) ExportPendingConsKeyRotations(ctx context.Context, exportedInitialHeight int64) (rotations []types.PendingConsensusKeyRotation, err error) {
+	store := k.storeService.OpenKVStore(ctx)
+	iterator, err := store.Iterator(types.ConsKeyRotationApplyQueueKey, storetypes.PrefixEndBytes(types.ConsKeyRotationApplyQueueKey))
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		err = errors.Join(err, iterator.Close())
+	}()
+
+	for ; iterator.Valid(); iterator.Next() {
+		applyHeight, valAddr, err := types.ParseConsKeyRotationApplyQueueKey(iterator.Key())
+		if err != nil {
+			return nil, err
+		}
+		valAddrStr, err := k.validatorAddressCodec.BytesToString(valAddr)
+		if err != nil {
+			return nil, err
+		}
+		var newPubKey cryptotypes.PubKey
+		if err := k.cdc.UnmarshalInterface(iterator.Value(), &newPubKey); err != nil {
+			return nil, err
+		}
+		newPubKeyAny, err := codectypes.NewAnyWithValue(newPubKey)
+		if err != nil {
+			return nil, err
+		}
+
+		if applyHeight > exportedInitialHeight {
+			// the old chain has already emitted the abci validator update, but
+			// that pending comet side transition is not part of app genesis.
+			// if we import the genesis without modifying the apply height,
+			// comet will not know about this key rotation and we will update
+			// sdk state without updating comet. thus, we push the apply
+			// height forward so that the abci updates can be reemitted and
+			// comet properly updated
+			applyHeight = exportedInitialHeight + types.ConsensusUpdateDelay
+		}
+
+		rotations = append(rotations, types.PendingConsensusKeyRotation{
+			ValidatorAddress: valAddrStr,
+			NewPubkey:        newPubKeyAny,
+			ApplyHeight:      applyHeight,
+		})
+	}
+
+	return rotations, nil
+}
+
+// PrepareConsKeyRotationsForZeroHeightExport rewrites pending rotation apply
+// queue entries so a zero-height restarted chain can emit the Comet validator
+// update from its first block before the SDK-side key swap is applied.
+func (k Keeper) PrepareConsKeyRotationsForZeroHeightExport(ctx context.Context) error {
+	store := k.storeService.OpenKVStore(ctx)
+	iterator, err := store.Iterator(types.ConsKeyRotationApplyQueueKey, storetypes.PrefixEndBytes(types.ConsKeyRotationApplyQueueKey))
+	if err != nil {
+		return err
+	}
+
+	type pendingRotation struct {
+		oldKey  []byte
+		valAddr sdk.ValAddress
+		value   []byte
+	}
+	var rotations []pendingRotation
+
+	// collect apply queue entries first since we need to rewrite them, this
+	// requires a delete
+	for ; iterator.Valid(); iterator.Next() {
+		key := append([]byte(nil), iterator.Key()...)
+		_, valAddr, err := types.ParseConsKeyRotationApplyQueueKey(key)
+		if err != nil {
+			return errors.Join(err, iterator.Close())
+		}
+		rotations = append(rotations, pendingRotation{
+			oldKey:  key,
+			valAddr: append(sdk.ValAddress(nil), valAddr...),
+			value:   append([]byte(nil), iterator.Value()...),
+		})
+	}
+	if err := iterator.Close(); err != nil {
+		return err
+	}
+
+	// rewrite apply height to in initial height + update delay
+	applyHeight := int64(1) + types.ConsensusUpdateDelay
+	for _, rotation := range rotations {
+		if err := store.Delete(rotation.oldKey); err != nil {
+			return err
+		}
+		if err := store.Set(types.GetConsKeyRotationApplyQueueKey(applyHeight, rotation.valAddr), rotation.value); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
 
 // HasConsKeyRotationInUnbondingWindow returns whether the validator has
 // performed a consensus key rotation inside current the unbonding window.
@@ -761,4 +1104,83 @@ func (k Keeper) RotationMaturityTime(ctx context.Context) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return sdkCtx.BlockHeader().Time.Add(unbondingTime), nil
+}
+
+type PendingRotation struct {
+	NewPubKey   cryptotypes.PubKey
+	ApplyHeight int64
+}
+
+type PendingRotations map[string]PendingRotation
+
+// EffectiveKeyForABCIUpdate returns the consensus pub key that should be used
+// for a validator when emitting an ABCI update, given the current set of
+// pending rotations.
+func (pr PendingRotations) EffectiveKeyForABCIUpdate(valAddr sdk.ValAddress, validator types.Validator) (cryptotypes.PubKey, error) {
+	// if this validator has a pending rotation, use the pk that they are
+	// rotating to
+	if rotation, ok := pr[string(valAddr)]; ok {
+		return rotation.NewPubKey, nil
+	}
+
+	// the validator is not in the pending rotation set, use their current
+	// consensus key
+	return validator.ConsPubKey()
+}
+
+// EffectiveKeyForGenesis returns the consensus pub key that should be written
+// into genesis validator output for an exported initial height. Use this for
+// genesis export and InitGenesis validator updates, where a pending rotation
+// is only effective if its apply height is at or before the imported chain's
+// initial height. Use EffectiveKeyForABCIUpdate instead during end blocker
+// validator update emission, where a currently pending rotation should be
+// announced with its new key even before the SDK side state swap is applied.
+func (pr PendingRotations) EffectiveKeyForGenesis(valAddr sdk.ValAddress, validator types.ValidatorI, exportedInitialHeight int64) (cryptotypes.PubKey, error) {
+	// if we have a pending rotation for this validator
+	if rotation, ok := pr[string(valAddr)]; ok {
+		// if the rotation is going to be applied at a height before the height
+		// we restart at, use the pending key as the effective key
+		if rotation.ApplyHeight <= exportedInitialHeight {
+			return rotation.NewPubKey, nil
+		}
+	}
+
+	// all other cases use the key currently in state for this val
+	return validator.ConsPubKey()
+}
+
+// PendingConsKeyRotations scans the apply queue once and returns every
+// rotation still in flight, keyed by string(valAddr). It is intended to be
+// called once per EndBlock after ProcessConsKeyRotations so the bonded loop
+// can substitute the new cons key on per-validator emits via an O(1) map
+// lookup instead of repeated store reads.
+func (k Keeper) PendingConsKeyRotations(ctx context.Context) (rotations PendingRotations, err error) {
+	store := k.storeService.OpenKVStore(ctx)
+	iterator, err := store.Iterator(
+		types.ConsKeyRotationApplyQueueKey,
+		storetypes.PrefixEndBytes(types.ConsKeyRotationApplyQueueKey),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		err = errors.Join(err, iterator.Close())
+	}()
+
+	rotations = make(PendingRotations)
+	for ; iterator.Valid(); iterator.Next() {
+		applyHeight, valAddr, err := types.ParseConsKeyRotationApplyQueueKey(iterator.Key())
+		if err != nil {
+			return nil, err
+		}
+		var newPubKey cryptotypes.PubKey
+		if err := k.cdc.UnmarshalInterface(iterator.Value(), &newPubKey); err != nil {
+			return nil, err
+		}
+		rotations[string(valAddr)] = PendingRotation{
+			NewPubKey:   newPubKey,
+			ApplyHeight: applyHeight,
+		}
+	}
+	return rotations, nil
 }

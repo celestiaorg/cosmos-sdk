@@ -9,23 +9,28 @@ import (
 	abci "github.com/cometbft/cometbft/abci/types"
 	cmtcrypto "github.com/cometbft/cometbft/crypto"
 	cmted25519 "github.com/cometbft/cometbft/crypto/ed25519"
+	cryptoenc "github.com/cometbft/cometbft/crypto/encoding"
 	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	cmttypes "github.com/cometbft/cometbft/types"
+	dbm "github.com/cosmos/cosmos-db"
 	"github.com/stretchr/testify/require"
 
+	"cosmossdk.io/log"
 	sdkmath "cosmossdk.io/math"
 
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	cryptocodec "github.com/cosmos/cosmos-sdk/crypto/codec"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
+	servertypes "github.com/cosmos/cosmos-sdk/server/types"
 	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	minttypes "github.com/cosmos/cosmos-sdk/x/mint/types"
 	slashingtypes "github.com/cosmos/cosmos-sdk/x/slashing/types"
+	"github.com/cosmos/cosmos-sdk/x/staking"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 )
 
@@ -167,6 +172,7 @@ func (c *consChain) block(txs ...[]byte) *abci.ResponseFinalizeBlock {
 	require.NoError(c.t, err)
 	_, err = c.app.Commit()
 	require.NoError(c.t, err)
+	slashed := len(c.evidence) > 0
 	c.evidence = nil
 
 	c.lastCommit = c.commit(height)
@@ -177,8 +183,36 @@ func (c *consChain) block(txs ...[]byte) *abci.ResponseFinalizeBlock {
 	require.NoError(c.t, next.UpdateWithChangeSet(updates), "celestia-core rejected the updates of height %d: %v", height, res.ValidatorUpdates)
 	next.IncrementProposerPriority(1)
 	c.vals, c.nextVals = c.nextVals, next
+	c.requireHistoricalInfo(height, !slashed)
 
 	return res
+}
+
+// requireHistoricalInfo checks that the staking snapshot taken at height
+// describes the validator set that signs height+1, as its consumers assume.
+// Evidence is slashed before the snapshot is taken but reaches the consensus
+// engine a block later, so for such a block only the keys are compared.
+func (c *consChain) requireHistoricalInfo(height int64, comparePower bool) {
+	c.t.Helper()
+
+	info, err := c.app.StakingKeeper.GetHistoricalInfo(c.ctx(), height)
+	require.NoError(c.t, err)
+	vals := make([]*cmttypes.Validator, len(info.Valset))
+	for i, val := range info.Valset {
+		pk, err := val.CmtConsPublicKey()
+		require.NoError(c.t, err)
+		cmtPk, err := cryptoenc.PubKeyFromProto(pk)
+		require.NoError(c.t, err)
+		vals[i] = cmttypes.NewValidator(cmtPk, val.ConsensusPower(sdk.DefaultPowerReduction))
+	}
+	require.Len(c.t, vals, c.vals.Size())
+	for _, val := range vals {
+		require.True(c.t, c.vals.HasAddress(val.Address), "historical info at height %d names a key that does not sign height %d", height, height+1)
+	}
+	if comparePower {
+		require.Equal(c.t, c.vals.Hash(), cmttypes.NewValidatorSet(vals).Hash(),
+			"historical info at height %d does not match the validator set of height %d", height, height+1)
+	}
 }
 
 // commit signs a precommit for height with every validator of the current set
@@ -696,6 +730,37 @@ func TestConsKeyRotationWithPowerChanges(t *testing.T) {
 		requireUpdates(t, res.ValidatorUpdates, newPk, 2)
 		finish(t, e, 2)
 	})
+
+	t.Run("removed at H+1", func(t *testing.T) {
+		operator := secp256k1.GenPrivKey()
+		c := newConsChain(t, bothKeyTypes, operator)
+		oldPk, newPk := c.newEd25519(), c.newMlDsa65()
+		stake := sdk.NewCoin(sdk.DefaultBondDenom, sdkmath.NewInt(10))
+
+		// Never bonded, so undelegating everything deletes the validator at once.
+		requireTxOK(t, c.block(c.tx(operator, 0, createValidatorMsg(t, operator, oldPk, stake.Amount))))
+		requireTxOK(t, c.block(c.tx(operator, 0, rotateMsg(t, operator, newPk))))
+		res := c.block(c.tx(operator, 0, stakingtypes.NewMsgUndelegate(
+			sdk.AccAddress(operatorOf(operator)).String(), operatorOf(operator).String(), stake,
+		)))
+		requireTxOK(t, res)
+		require.Empty(t, res.ValidatorUpdates)
+		_, err := c.app.StakingKeeper.GetValidator(c.ctx(), operatorOf(operator))
+		require.ErrorIs(t, err, stakingtypes.ErrNoValidatorFound)
+
+		// The apply height passes with no validator left to swap.
+		for range 3 {
+			require.Empty(t, c.block().ValidatorUpdates)
+		}
+		c.requireNoLiveKey(oldPk)
+		c.requireNoLiveKey(newPk)
+		pending, err := c.app.StakingKeeper.PendingConsKeyRotations(c.ctx())
+		require.NoError(t, err)
+		require.Empty(t, pending)
+		locked, err := c.app.StakingKeeper.IsConsAddrLockedByRotation(c.ctx(), sdk.GetConsAddress(newPk))
+		require.NoError(t, err)
+		require.False(t, locked)
+	})
 }
 
 // TestRotateConsPubKeyRejected sends rotations that must fail through the real
@@ -1029,4 +1094,160 @@ func TestRotateConsPubKeyInsufficientFunds(t *testing.T) {
 	c.block()
 	c.requireLiveKey(operator, pk)
 	require.False(t, c.vals.HasAddress(newPk.Address()))
+}
+
+// TestConsKeyRotationBondDenom runs a rotation on a chain whose bond denom is
+// not the SDK default: the fee is charged and burned in that denom and the
+// staking pools are left alone.
+func TestConsKeyRotationBondDenom(t *testing.T) {
+	defaultDenom := sdk.DefaultBondDenom
+	sdk.DefaultBondDenom = "utia"
+	t.Cleanup(func() { sdk.DefaultBondDenom = defaultDenom })
+
+	operator := secp256k1.GenPrivKey()
+	c := newConsChain(t, bothKeyTypes, operator)
+	c.createValidator(operator, c.newEd25519(), 2)
+
+	bondDenom, err := c.app.StakingKeeper.BondDenom(c.ctx())
+	require.NoError(t, err)
+	require.Equal(t, "utia", bondDenom)
+	fee, err := c.app.StakingKeeper.KeyRotationFee(c.ctx())
+	require.NoError(t, err)
+	require.Equal(t, sdk.NewCoin("utia", stakingtypes.DefaultKeyRotationFeeAmount), fee)
+
+	moduleBalance := func(name string) sdk.Coins {
+		return c.app.BankKeeper.GetAllBalances(c.ctx(), authtypes.NewModuleAddress(name))
+	}
+	balanceBefore, supplyBefore := c.balance(operator), c.supply()
+	bondedBefore, notBondedBefore := moduleBalance(stakingtypes.BondedPoolName), moduleBalance(stakingtypes.NotBondedPoolName)
+
+	c.rotate(operator, c.newMlDsa65())
+
+	require.Equal(t, balanceBefore.Sub(fee.Amount), c.balance(operator))
+	require.Equal(t, supplyBefore.Sub(fee.Amount), c.supply())
+	require.Empty(t, moduleBalance(stakingtypes.KeyRotationFeePoolName))
+	require.Equal(t, bondedBefore, moduleBalance(stakingtypes.BondedPoolName))
+	require.Equal(t, notBondedBefore, moduleBalance(stakingtypes.NotBondedPoolName))
+}
+
+// TestConsKeyRotationExportImport exports a chain that holds every kind of
+// rotation record at once: two old keys of one validator, a rotation still
+// waiting to apply, and the old key of a validator that has since been
+// removed. The export has to validate, import and export again unchanged.
+func TestConsKeyRotationExportImport(t *testing.T) {
+	operator, leaver := secp256k1.GenPrivKey(), secp256k1.GenPrivKey()
+	c := newConsChain(t, bothKeyTypes, operator, leaver)
+
+	keyA, keyB, keyC := c.newEd25519(), c.newMlDsa65(), c.newMlDsa65()
+	leaverOld, leaverNew := c.newEd25519(), c.newMlDsa65()
+	c.createValidator(operator, keyA, 1)
+	c.createValidator(leaver, leaverOld, 1)
+	c.rotate(operator, keyB)
+	c.rotate(leaver, leaverNew)
+
+	requireTxOK(t, c.block(c.tx(leaver, 0, stakingtypes.NewMsgUndelegate(
+		sdk.AccAddress(operatorOf(leaver)).String(), operatorOf(leaver).String(),
+		sdk.NewCoin(sdk.DefaultBondDenom, sdk.DefaultPowerReduction),
+	))))
+	c.block()
+	c.block()
+	c.block()
+
+	// Past the unbonding period the leaver is deleted and the operator may
+	// rotate again; the evidence height window keeps every old key reserved.
+	unbondingTime, err := c.app.StakingKeeper.UnbondingTime(c.ctx())
+	require.NoError(t, err)
+	c.now = c.now.Add(unbondingTime)
+	c.block()
+	_, err = c.app.StakingKeeper.GetValidator(c.ctx(), operatorOf(leaver))
+	require.ErrorIs(t, err, stakingtypes.ErrNoValidatorFound)
+
+	requireTxOK(t, c.block(c.tx(operator, 0, rotateMsg(t, operator, keyC))))
+
+	stakingGenesis := func(exported servertypes.ExportedApp) stakingtypes.GenesisState {
+		var appState map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(exported.AppState, &appState))
+		var genesis stakingtypes.GenesisState
+		require.NoError(t, c.app.AppCodec().UnmarshalJSON(appState[stakingtypes.ModuleName], &genesis))
+		return genesis
+	}
+
+	exported, err := c.app.ExportAppStateAndValidators(false, nil, nil)
+	require.NoError(t, err)
+	genesis := stakingGenesis(exported)
+	require.NoError(t, staking.ValidateGenesis(&genesis))
+
+	owners := map[string]string{}
+	for _, history := range genesis.ConsensusKeyRotationHistory {
+		owners[history.OldConsensusAddress] = history.ValidatorAddress
+	}
+	require.Equal(t, map[string]string{
+		sdk.GetConsAddress(keyA).String():      operatorOf(operator).String(),
+		sdk.GetConsAddress(keyB).String():      operatorOf(operator).String(),
+		sdk.GetConsAddress(leaverOld).String(): operatorOf(leaver).String(),
+	}, owners)
+	require.Len(t, genesis.PendingConsensusKeyRotations, 1)
+	require.Equal(t, operatorOf(operator).String(), genesis.PendingConsensusKeyRotations[0].ValidatorAddress)
+
+	validators := make([]abci.ValidatorUpdate, len(exported.Validators))
+	for i, validator := range exported.Validators {
+		validators[i] = cmttypes.TM2PB.ValidatorUpdate(cmttypes.NewValidator(validator.PubKey, validator.Power))
+	}
+	imported := NewSimApp(log.NewNopLogger(), dbm.NewMemDB(), nil, true, simtestutil.NewAppOptionsWithFlagHome(t.TempDir()))
+	_, err = imported.InitChain(&abci.RequestInitChain{
+		Time:            c.now,
+		Validators:      validators,
+		ConsensusParams: &exported.ConsensusParams,
+		AppStateBytes:   exported.AppState,
+		InitialHeight:   exported.Height,
+	})
+	require.NoError(t, err)
+	// The new chain's first block announces the pending key again, and the
+	// swap follows the usual two blocks later.
+	applyHeight := exported.Height + stakingtypes.ConsensusUpdateDelay
+	require.Equal(t, applyHeight, genesis.PendingConsensusKeyRotations[0].ApplyHeight)
+	for height := exported.Height; height <= applyHeight; height++ {
+		_, err = imported.FinalizeBlock(&abci.RequestFinalizeBlock{
+			Height: height,
+			Time:   c.now.Add(time.Duration(height-exported.Height+1) * time.Second),
+		})
+		require.NoError(t, err)
+		_, err = imported.Commit()
+		require.NoError(t, err)
+	}
+
+	// The snapshot at the first imported height describes the next block,
+	// which the old key still signs. The new key signs from applyHeight on.
+	hctx := imported.NewUncachedContext(false, cmtproto.Header{Height: imported.LastBlockHeight()})
+	for height, want := range map[int64]cryptotypes.PubKey{exported.Height: keyB, exported.Height + 1: keyC, applyHeight: keyC} {
+		info, err := imported.StakingKeeper.GetHistoricalInfo(hctx, height)
+		require.NoError(t, err)
+		var found bool
+		for _, val := range info.Valset {
+			if val.OperatorAddress != operatorOf(operator).String() {
+				continue
+			}
+			pk, err := val.ConsPubKey()
+			require.NoError(t, err)
+			require.True(t, want.Equals(pk), "historical info at height %d", height)
+			found = true
+		}
+		require.True(t, found, "operator missing from historical info at height %d", height)
+	}
+
+	reexported, err := imported.ExportAppStateAndValidators(false, nil, nil)
+	require.NoError(t, err)
+	regenesis := stakingGenesis(reexported)
+	require.ElementsMatch(t, genesis.ConsensusKeyRotationHistory, regenesis.ConsensusKeyRotationHistory)
+	require.Empty(t, regenesis.PendingConsensusKeyRotations)
+
+	ctx := imported.NewUncachedContext(false, cmtproto.Header{Height: imported.LastBlockHeight()})
+	byCons, err := imported.StakingKeeper.GetValidatorByConsAddr(ctx, sdk.GetConsAddress(keyC))
+	require.NoError(t, err)
+	require.Equal(t, operatorOf(operator).String(), byCons.OperatorAddress)
+	for _, pk := range []cryptotypes.PubKey{keyA, keyB, leaverOld} {
+		locked, err := imported.StakingKeeper.IsConsAddrLockedByRotation(ctx, sdk.GetConsAddress(pk))
+		require.NoError(t, err)
+		require.True(t, locked)
+	}
 }

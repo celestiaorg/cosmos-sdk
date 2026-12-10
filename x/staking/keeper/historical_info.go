@@ -6,6 +6,7 @@ import (
 
 	storetypes "cosmossdk.io/store/types"
 
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/staking/types"
 )
@@ -120,6 +121,33 @@ func (k Keeper) TrackHistoricalInfo(ctx context.Context) error {
 	lastVals, err := k.GetLastValidators(ctx)
 	if err != nil {
 		return err
+	}
+
+	// The snapshot describes the next block's signers. The engine signs with a
+	// rotation's new key two blocks after the update is emitted, so name that
+	// key once the update went out in an earlier block. A rotation imported at
+	// genesis is pending for a block before it is emitted again.
+	pendingRotations, err := k.PendingConsKeyRotations(ctx)
+	if err != nil {
+		return err
+	}
+	for i, val := range lastVals {
+		if len(pendingRotations) == 0 {
+			break
+		}
+		valAddr, err := k.validatorAddressCodec.StringToBytes(val.GetOperator())
+		if err != nil {
+			return err
+		}
+		rotation, ok := pendingRotations[string(valAddr)]
+		if !ok || rotation.ApplyHeight-types.ConsensusUpdateDelay >= sdkCtx.BlockHeight() {
+			continue
+		}
+		pkAny, err := codectypes.NewAnyWithValue(rotation.NewPubKey)
+		if err != nil {
+			return err
+		}
+		lastVals[i].ConsensusPubkey = pkAny
 	}
 
 	historicalEntry := types.NewHistoricalInfo(sdkCtx.BlockHeader(), types.Validators{Validators: lastVals, ValidatorCodec: k.validatorAddressCodec}, k.PowerReduction(ctx))

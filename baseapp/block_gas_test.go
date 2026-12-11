@@ -178,8 +178,9 @@ func TestBaseApp_BlockGas(t *testing.T) {
 			}
 			// If gas measurement changes, GasUsed no longer matches the expected
 			// values hardcoded here, which come from a run of the old sequential
-			// implementation (commit 87a6e78fe7).
-			baseGas := uint64(57504) // gas consumed by ante and tx overhead before the msg
+			// implementation (commit 87a6e78fe7), plus 27 gas for reading the
+			// x/auth params, which grew by the SigVerifyCostMlDsa65 field.
+			baseGas := uint64(57531) // gas consumed by ante and tx overhead before the msg
 			expGasUsed := int64(addUint64Saturating(tc.gasToConsume, baseGas))
 			require.Equal(t, expGasUsed, rsp.TxResults[0].GasUsed)
 

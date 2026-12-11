@@ -232,6 +232,7 @@ The auth module contains the following parameters:
 | TxSizeCostPerByte      |      uint64     | 10      |
 | SigVerifyCostED25519   |      uint64     | 590     |
 | SigVerifyCostSecp256k1 |      uint64     | 1000    |
+| SigVerifyCostMlDsa65   |      uint64     | 750     |
 
 ## Client
 
@@ -391,6 +392,7 @@ Example Output:
 ```bash
 max_memo_characters: "256"
 sig_verify_cost_ed25519: "590"
+sig_verify_cost_mldsa65: "750"
 sig_verify_cost_secp256k1: "1000"
 tx_sig_limit: "7"
 tx_size_cost_per_byte: "10"
@@ -676,7 +678,8 @@ Example Output:
     "txSigLimit": "7",
     "txSizeCostPerByte": "10",
     "sigVerifyCostEd25519": "590",
-    "sigVerifyCostSecp256k1": "1000"
+    "sigVerifyCostSecp256k1": "1000",
+    "sigVerifyCostMldsa65": "750"
   }
 }
 ```

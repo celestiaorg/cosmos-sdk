@@ -9,6 +9,7 @@ import (
 	v3 "github.com/cosmos/cosmos-sdk/x/auth/migrations/v3"
 	v4 "github.com/cosmos/cosmos-sdk/x/auth/migrations/v4"
 	v5 "github.com/cosmos/cosmos-sdk/x/auth/migrations/v5"
+	v6 "github.com/cosmos/cosmos-sdk/x/auth/migrations/v6"
 	"github.com/cosmos/cosmos-sdk/x/auth/types"
 )
 
@@ -65,6 +66,12 @@ func (m Migrator) Migrate3to4(ctx sdk.Context) error {
 // big-endian encoded uint64, it also migrates it to use a more canonical prefix.
 func (m Migrator) Migrate4To5(ctx sdk.Context) error {
 	return v5.Migrate(ctx, m.keeper.storeService, m.keeper.AccountNumber)
+}
+
+// Migrate5To6 migrates the x/auth module state from the consensus version 5 to 6.
+// It sets the new SigVerifyCostMlDsa65 param to its default.
+func (m Migrator) Migrate5To6(ctx sdk.Context) error {
+	return v6.Migrate(ctx, m.keeper.Params)
 }
 
 // V45_SetAccount implements V45_SetAccount

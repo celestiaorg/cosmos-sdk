@@ -189,3 +189,17 @@ func TestMultistoreRestore_FailedRestoreUnmounts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, source.LastCommitID(), target.LastCommitID())
 }
+
+// TestMultistoreLoad_RestoreUpgradesNeedRestore checks that the restore upgrades only change
+// how a node loads after it restored a snapshot. A node that did not restore keeps the old error.
+func TestMultistoreLoad_RestoreUpgradesNeedRestore(t *testing.T) {
+	db := dbm.NewMemDB()
+	source := newUpgradeStore(t, db, nil, nil, "keep", "removed")
+	setAndCommit(t, source, map[string]string{"keep": "a", "removed": "x"})
+
+	ms := rootmulti.NewStore(db, log.NewNopLogger(), metrics.NewNoOpMetrics())
+	ms.MountStoreWithDB(types.NewKVStoreKey("keep"), types.StoreTypeIAVL, nil)
+	ms.MountStoreWithDB(types.NewKVStoreKey("added"), types.StoreTypeIAVL, nil)
+	ms.SetRestoreStoreUpgrades(&types.StoreUpgrades{Added: []string{"added"}, Deleted: []string{"removed"}})
+	require.ErrorContains(t, ms.LoadLatestVersion(), "version of store added mismatch")
+}

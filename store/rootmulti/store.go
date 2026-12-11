@@ -38,6 +38,8 @@ const (
 	latestVersionKey = "s/latest"
 	commitInfoKeyFmt = "s/%d" // s/<version>
 	rollbackKey      = "s/rollback"
+	// restoreAddedKey records, after a restore, the height and the stores to add at the next height.
+	restoreAddedKey = "s/restoreadded"
 )
 
 const iavlDisablefastNodeDefault = false
@@ -157,7 +159,7 @@ func (rs *Store) SetAllowPendingRollback(allow bool) {
 }
 
 // SetRestoreStoreUpgrades sets the stores that the upgrade right after a snapshot adds or deletes.
-// Restore and load use it for a snapshot taken at the last height before that upgrade.
+// Restore uses it for a snapshot taken at the last height before that upgrade.
 func (rs *Store) SetRestoreStoreUpgrades(upgrades *types.StoreUpgrades) {
 	rs.restoreUpgrades = upgrades
 }
@@ -255,10 +257,21 @@ func (rs *Store) loadLatestVersion(upgrades *types.StoreUpgrades) error {
 	return rs.loadVersion(ver, upgrades, iavl.LoadStoreOptions{DiscardVersionsAboveTarget: true})
 }
 
-// pendingRestoreUpgrades returns the restore upgrades' added stores that the commit info at
-// ver lacks. This happens when a node restarts after a restore and before the next commit.
+// pendingRestoreUpgrades returns the stores that a restore at ver left to add at the next
+// height. It applies when a node restarts after a restore and before the next commit.
 func (rs *Store) pendingRestoreUpgrades(ver int64) (*types.StoreUpgrades, error) {
-	if ver == 0 || rs.restoreUpgrades == nil || len(rs.restoreUpgrades.Added) == 0 {
+	if ver == 0 {
+		return nil, nil
+	}
+	bz, err := rs.db.Get([]byte(restoreAddedKey))
+	if err != nil || bz == nil {
+		return nil, err
+	}
+	var marker types.CommitInfo
+	if err := marker.Unmarshal(bz); err != nil {
+		return nil, errorsmod.Wrap(err, "invalid restore marker")
+	}
+	if marker.Version != ver {
 		return nil, nil
 	}
 	cInfo, err := rs.GetCommitInfo(ver)
@@ -270,9 +283,9 @@ func (rs *Store) pendingRestoreUpgrades(ver int64) (*types.StoreUpgrades, error)
 		committed[info.Name] = true
 	}
 	var added []string
-	for _, name := range rs.restoreUpgrades.Added {
-		if rs.keysByName[name] != nil && !committed[name] {
-			added = append(added, name)
+	for _, info := range marker.StoreInfos {
+		if rs.keysByName[info.Name] != nil && !committed[info.Name] {
+			added = append(added, info.Name)
 		}
 	}
 	if len(added) == 0 {
@@ -1195,11 +1208,31 @@ loop:
 	}
 	cInfo.StoreInfos = storeInfos
 
+	if err := rs.setRestoreMarker(int64(height), upgrades.Added); err != nil {
+		return snapshottypes.SnapshotItem{}, err
+	}
 	rs.flushMetadata(rs.db, int64(height), cInfo)
 	if len(upgrades.Added) == 0 && len(upgrades.Deleted) == 0 {
 		return snapshotItem, rs.LoadLatestVersion()
 	}
 	return snapshotItem, rs.LoadLatestVersionAndUpgrade(upgrades)
+}
+
+// setRestoreMarker records the stores that a restore at height adds at the next height, or
+// clears the record when there are none.
+func (rs *Store) setRestoreMarker(height int64, added []string) error {
+	if len(added) == 0 {
+		return rs.db.DeleteSync([]byte(restoreAddedKey))
+	}
+	marker := types.CommitInfo{Version: height}
+	for _, name := range added {
+		marker.StoreInfos = append(marker.StoreInfos, types.StoreInfo{Name: name})
+	}
+	bz, err := marker.Marshal()
+	if err != nil {
+		return err
+	}
+	return rs.db.SetSync([]byte(restoreAddedKey), bz)
 }
 
 // checkEmptyStore returns an error if a store that an upgrade adds already holds data.

@@ -20,6 +20,11 @@ func Migrate(ctx sdk.Context, storeService storetypes.KVStoreService, legacySubs
 	var currParams types.Params
 	legacySubspace.GetParamSet(ctx, &currParams)
 
+	// The legacy subspace has no ML-DSA-65 param, so set its default before validation.
+	if currParams.SigVerifyCostMlDsa65 == 0 {
+		currParams.SigVerifyCostMlDsa65 = types.DefaultSigVerifyCostMlDsa65
+	}
+
 	if err := currParams.Validate(); err != nil {
 		return err
 	}

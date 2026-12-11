@@ -1026,7 +1026,7 @@ func (rs *Store) Snapshot(height uint64, protoWriter protoio.Writer) error {
 // Returns the next snapshot item and error.
 func (rs *Store) Restore(
 	height uint64, format uint32, protoReader protoio.Reader,
-) (snapshottypes.SnapshotItem, error) {
+) (_ snapshottypes.SnapshotItem, err error) {
 	if rs.interBlockCache != nil {
 		// The snapshot writes directly to the stores, bypassing the inter-block
 		// cache. Reset it first so even a failed import cannot reuse stale values.
@@ -1042,6 +1042,15 @@ func (rs *Store) Restore(
 	// SnapshotNodeItem (i.e. ExportNode) until we reach the next SnapshotStoreItem or EOF.
 	var importer *iavltree.Importer
 	var snapshotItem snapshottypes.SnapshotItem
+	// inSnapshot records the stores the snapshot holds. unmounted lists the ones this
+	// store does not mount; they are mounted only to import them and are deleted at the next commit.
+	inSnapshot := make(map[string]bool)
+	var unmounted []types.StoreKey
+	defer func() {
+		if err != nil {
+			rs.unmountRestored(unmounted)
+		}
+	}()
 loop:
 	for {
 		snapshotItem = snapshottypes.SnapshotItem{}
@@ -1060,6 +1069,14 @@ loop:
 					return snapshottypes.SnapshotItem{}, errorsmod.Wrap(err, "IAVL commit failed")
 				}
 				importer.Close()
+			}
+			inSnapshot[item.Store.Name] = true
+			if rs.keysByName[item.Store.Name] == nil {
+				key, err := rs.mountRestoredStore(item.Store.Name)
+				if err != nil {
+					return snapshottypes.SnapshotItem{}, err
+				}
+				unmounted = append(unmounted, key)
 			}
 			store, ok := rs.GetStoreByName(item.Store.Name).(*iavl.Store)
 			if !ok || store == nil {
@@ -1117,8 +1134,54 @@ loop:
 		importer.Close()
 	}
 
-	rs.flushMetadata(rs.db, int64(height), rs.buildCommitInfo(int64(height)))
-	return snapshotItem, rs.LoadLatestVersion()
+	upgrades := &types.StoreUpgrades{}
+	for _, key := range unmounted {
+		upgrades.Deleted = append(upgrades.Deleted, key.Name())
+	}
+	cInfo := rs.buildCommitInfo(int64(height))
+	storeInfos := cInfo.StoreInfos[:0]
+	for _, info := range cInfo.StoreInfos {
+		key := rs.keysByName[info.Name]
+		if rs.storesParams[key].typ == types.StoreTypeIAVL && !inSnapshot[info.Name] {
+			// The snapshot predates this store, so add it at the next height as the upgrade did.
+			upgrades.Added = append(upgrades.Added, info.Name)
+			continue
+		}
+		storeInfos = append(storeInfos, info)
+	}
+	cInfo.StoreInfos = storeInfos
+
+	rs.flushMetadata(rs.db, int64(height), cInfo)
+	if len(upgrades.Added) == 0 && len(upgrades.Deleted) == 0 {
+		return snapshotItem, rs.LoadLatestVersion()
+	}
+	return snapshotItem, rs.LoadLatestVersionAndUpgrade(upgrades)
+}
+
+// mountRestoredStore mounts an IAVL store that a snapshot holds but this store does not mount.
+func (rs *Store) mountRestoredStore(name string) (types.StoreKey, error) {
+	// A name with "/" could share another store's key prefix in the database.
+	if name == "" || strings.Contains(name, "/") {
+		return nil, errorsmod.Wrapf(types.ErrLogic, "invalid snapshot store name %q", name)
+	}
+	key := types.NewKVStoreKey(name)
+	rs.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
+	store, err := rs.loadCommitStoreFromParams(key, types.CommitID{}, rs.storesParams[key], iavl.LoadStoreOptions{})
+	if err != nil {
+		rs.unmountRestored([]types.StoreKey{key})
+		return nil, errorsmod.Wrapf(err, "failed to mount snapshot store %q", name)
+	}
+	rs.stores[key] = store
+	return key, nil
+}
+
+// unmountRestored drops stores that mountRestoredStore mounted for a failed restore.
+func (rs *Store) unmountRestored(keys []types.StoreKey) {
+	for _, key := range keys {
+		delete(rs.stores, key)
+		delete(rs.storesParams, key)
+		delete(rs.keysByName, key.Name())
+	}
 }
 
 func (rs *Store) loadCommitStoreFromParams(key types.StoreKey, id types.CommitID, params storeParams, opts iavl.LoadStoreOptions) (types.CommitKVStore, error) {

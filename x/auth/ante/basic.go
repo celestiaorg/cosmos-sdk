@@ -159,17 +159,11 @@ func (cgts ConsumeTxSizeGasDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, sim
 }
 
 // simSignature returns a placeholder signature as large as a real signature
-// from pubkey. A multisig with an ML-DSA-65 member uses the ML-DSA-65 size.
+// from pubkey. A multisig keeps the 64-byte placeholder: its pubkey times
+// TxSigLimit already covers ML-DSA-65 member signatures.
 func simSignature(pubkey cryptotypes.PubKey) []byte {
-	switch pk := pubkey.(type) {
-	case *mldsa65.PubKey:
+	if _, ok := pubkey.(*mldsa65.PubKey); ok {
 		return simMlDsa65Sig[:]
-	case *multisig.LegacyAminoPubKey:
-		for _, member := range pk.GetPubKeys() {
-			if len(simSignature(member)) == len(simMlDsa65Sig) {
-				return simMlDsa65Sig[:]
-			}
-		}
 	}
 	return simSecp256k1Sig[:]
 }

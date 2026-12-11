@@ -81,6 +81,9 @@ type Store struct {
 
 	// allowPendingRollback allows loading a DB with a pending rollback.
 	allowPendingRollback bool
+
+	// restoreUpgrades lists the stores an upgrade at the next height adds or deletes.
+	restoreUpgrades *types.StoreUpgrades
 }
 
 var (
@@ -151,6 +154,12 @@ func (rs *Store) SetIAVLDisableFastNode(disableFastNode bool) {
 // SetAllowPendingRollback allows loading a DB with a pending rollback so RollbackToVersion can finish it.
 func (rs *Store) SetAllowPendingRollback(allow bool) {
 	rs.allowPendingRollback = allow
+}
+
+// SetRestoreStoreUpgrades sets the stores that the upgrade right after a snapshot adds or deletes.
+// Restore and load use it for a snapshot taken at the last height before that upgrade.
+func (rs *Store) SetRestoreStoreUpgrades(upgrades *types.StoreUpgrades) {
+	rs.restoreUpgrades = upgrades
 }
 
 // GetStoreType implements Store.
@@ -237,7 +246,39 @@ func (rs *Store) loadLatestVersion(upgrades *types.StoreUpgrades) error {
 	}
 
 	ver := GetLatestVersion(rs.db)
+	if upgrades == nil {
+		upgrades, err = rs.pendingRestoreUpgrades(ver)
+		if err != nil {
+			return err
+		}
+	}
 	return rs.loadVersion(ver, upgrades, iavl.LoadStoreOptions{DiscardVersionsAboveTarget: true})
+}
+
+// pendingRestoreUpgrades returns the restore upgrades' added stores that the commit info at
+// ver lacks. This happens when a node restarts after a restore and before the next commit.
+func (rs *Store) pendingRestoreUpgrades(ver int64) (*types.StoreUpgrades, error) {
+	if ver == 0 || rs.restoreUpgrades == nil || len(rs.restoreUpgrades.Added) == 0 {
+		return nil, nil
+	}
+	cInfo, err := rs.GetCommitInfo(ver)
+	if err != nil {
+		return nil, err
+	}
+	committed := make(map[string]bool, len(cInfo.StoreInfos))
+	for _, info := range cInfo.StoreInfos {
+		committed[info.Name] = true
+	}
+	var added []string
+	for _, name := range rs.restoreUpgrades.Added {
+		if rs.keysByName[name] != nil && !committed[name] {
+			added = append(added, name)
+		}
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	return &types.StoreUpgrades{Added: added}, nil
 }
 
 // loadVersion loads every mounted store at ver.
@@ -1042,8 +1083,8 @@ func (rs *Store) Restore(
 	// SnapshotNodeItem (i.e. ExportNode) until we reach the next SnapshotStoreItem or EOF.
 	var importer *iavltree.Importer
 	var snapshotItem snapshottypes.SnapshotItem
-	// inSnapshot records the stores the snapshot holds. unmounted lists the ones this
-	// store does not mount; they are mounted only to import them and are deleted at the next commit.
+	// inSnapshot records the stores the snapshot holds. unmounted lists the restore upgrades'
+	// deleted stores that it holds; they are mounted only to import them and are deleted at the next commit.
 	inSnapshot := make(map[string]bool)
 	var unmounted []types.StoreKey
 	defer func() {
@@ -1071,7 +1112,7 @@ loop:
 				importer.Close()
 			}
 			inSnapshot[item.Store.Name] = true
-			if rs.keysByName[item.Store.Name] == nil {
+			if rs.keysByName[item.Store.Name] == nil && rs.restoreUpgrades.IsDeleted(item.Store.Name) {
 				key, err := rs.mountRestoredStore(item.Store.Name)
 				if err != nil {
 					return snapshottypes.SnapshotItem{}, err
@@ -1142,8 +1183,11 @@ loop:
 	storeInfos := cInfo.StoreInfos[:0]
 	for _, info := range cInfo.StoreInfos {
 		key := rs.keysByName[info.Name]
-		if rs.storesParams[key].typ == types.StoreTypeIAVL && !inSnapshot[info.Name] {
-			// The snapshot predates this store, so add it at the next height as the upgrade did.
+		if rs.storesParams[key].typ == types.StoreTypeIAVL && !inSnapshot[info.Name] && rs.restoreUpgrades.IsAdded(info.Name) {
+			// The snapshot predates this store, so add it at the next height as the upgrade does.
+			if err := checkEmptyStore(rs.stores[key], info.Name); err != nil {
+				return snapshottypes.SnapshotItem{}, err
+			}
 			upgrades.Added = append(upgrades.Added, info.Name)
 			continue
 		}
@@ -1158,12 +1202,18 @@ loop:
 	return snapshotItem, rs.LoadLatestVersionAndUpgrade(upgrades)
 }
 
-// mountRestoredStore mounts an IAVL store that a snapshot holds but this store does not mount.
-func (rs *Store) mountRestoredStore(name string) (types.StoreKey, error) {
-	// A name with "/" could share another store's key prefix in the database.
-	if name == "" || strings.Contains(name, "/") {
-		return nil, errorsmod.Wrapf(types.ErrLogic, "invalid snapshot store name %q", name)
+// checkEmptyStore returns an error if a store that an upgrade adds already holds data.
+func checkEmptyStore(store types.CommitKVStore, name string) error {
+	it := store.Iterator(nil, nil)
+	defer it.Close()
+	if store.LastCommitID().Version != 0 || it.Valid() {
+		return errorsmod.Wrapf(types.ErrLogic, "store %q is not empty, but the upgrade adds it", name)
 	}
+	return nil
+}
+
+// mountRestoredStore mounts a store that the restore upgrades delete, so a snapshot can restore it.
+func (rs *Store) mountRestoredStore(name string) (types.StoreKey, error) {
 	key := types.NewKVStoreKey(name)
 	rs.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
 	store, err := rs.loadCommitStoreFromParams(key, types.CommitID{}, rs.storesParams[key], iavl.LoadStoreOptions{})

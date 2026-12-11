@@ -48,3 +48,25 @@ func TestMigrate(t *testing.T) {
 	require.NoError(t, cdc.Unmarshal(bz, &res))
 	require.Equal(t, legacySubspace.ps, res)
 }
+
+// TestMigrateLegacyParamsWithoutMlDsa65 checks that params from the legacy
+// subspace, which lack SigVerifyCostMlDsa65, still migrate.
+func TestMigrateLegacyParamsWithoutMlDsa65(t *testing.T) {
+	encCfg := moduletestutil.MakeTestEncodingConfig(auth.AppModuleBasic{})
+	cdc := encCfg.Codec
+
+	storeKey := storetypes.NewKVStoreKey(v1.ModuleName)
+	tKey := storetypes.NewTransientStoreKey("transient_test")
+	ctx := testutil.DefaultContext(storeKey, tKey)
+	storeService := runtime.NewKVStoreService(storeKey)
+
+	legacyParams := types.DefaultParams()
+	legacyParams.SigVerifyCostMlDsa65 = 0
+	require.NoError(t, v4.Migrate(ctx, storeService, newMockSubspace(legacyParams), cdc))
+
+	var res types.Params
+	bz, err := storeService.OpenKVStore(ctx).Get(v4.ParamsKey)
+	require.NoError(t, err)
+	require.NoError(t, cdc.Unmarshal(bz, &res))
+	require.Equal(t, types.DefaultSigVerifyCostMlDsa65, res.SigVerifyCostMlDsa65)
+}

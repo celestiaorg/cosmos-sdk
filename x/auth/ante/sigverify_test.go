@@ -13,6 +13,7 @@ import (
 
 	"github.com/cosmos/cosmos-sdk/codec"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
 	kmultisig "github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256r1"
@@ -93,6 +94,22 @@ func TestConsumeSignatureVerificationGas(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	// Hybrid account: 2-of-2 multisig of a secp256k1 key and an ML-DSA-65 key.
+	skMlDsa, err := mldsa65.GenPrivKey()
+	require.NoError(t, err)
+	skK1 := secp256k1.GenPrivKey()
+	pkSetHybrid := []cryptotypes.PubKey{skK1.PubKey(), skMlDsa.PubKey()}
+	hybridKey := kmultisig.NewLegacyAminoPubKey(2, pkSetHybrid)
+	hybridSig := multisig.NewMultisig(len(pkSetHybrid))
+	for i, sk := range []cryptotypes.PrivKey{skK1, &skMlDsa} {
+		sig, err := sk.Sign(msg)
+		require.NoError(t, err)
+		stdSig := legacytx.StdSignature{PubKey: pkSetHybrid[i], Signature: sig} //nolint:staticcheck // SA1019: legacytx.StdSignature is deprecated
+		sigV2, err := legacytx.StdSignatureToSignatureV2(suite.clientCtx.LegacyAmino, stdSig)
+		require.NoError(t, err)
+		require.NoError(t, multisig.AddSignatureV2(hybridSig, sigV2, pkSetHybrid))
+	}
+
 	type args struct {
 		meter  storetypes.GasMeter
 		sig    signing.SignatureData
@@ -108,7 +125,9 @@ func TestConsumeSignatureVerificationGas(t *testing.T) {
 		{"PubKeyEd25519", args{storetypes.NewInfiniteGasMeter(), nil, ed25519.GenPrivKey().PubKey(), params}, p.SigVerifyCostED25519, true},
 		{"PubKeySecp256k1", args{storetypes.NewInfiniteGasMeter(), nil, secp256k1.GenPrivKey().PubKey(), params}, p.SigVerifyCostSecp256k1, false},
 		{"PubKeySecp256r1", args{storetypes.NewInfiniteGasMeter(), nil, skR1.PubKey(), params}, p.SigVerifyCostSecp256r1(), false},
+		{"PubKeyMlDsa65", args{storetypes.NewInfiniteGasMeter(), nil, skMlDsa.PubKey(), params}, p.SigVerifyCostMlDsa65, false},
 		{"Multisig", args{storetypes.NewInfiniteGasMeter(), multisignature1, multisigKey1, params}, expectedCost1, false},
+		{"Hybrid multisig", args{storetypes.NewInfiniteGasMeter(), hybridSig, hybridKey, params}, p.SigVerifyCostSecp256k1 + p.SigVerifyCostMlDsa65, false},
 		{"unknown key", args{storetypes.NewInfiniteGasMeter(), nil, nil, params}, 0, true},
 	}
 	for _, tt := range tests {
@@ -153,7 +172,11 @@ func TestSigVerification(t *testing.T) {
 	// keys and addresses
 	priv1, _, addr1 := testdata.KeyTestPubAddr()
 	priv2, _, addr2 := testdata.KeyTestPubAddr()
-	priv3, _, addr3 := testdata.KeyTestPubAddr()
+	// The third signer uses an ML-DSA-65 key.
+	priv3MlDsa, err := mldsa65.GenPrivKey()
+	require.NoError(t, err)
+	priv3 := &priv3MlDsa
+	addr3 := sdk.AccAddress(priv3.PubKey().Address())
 
 	addrs := []sdk.AccAddress{addr1, addr2, addr3}
 

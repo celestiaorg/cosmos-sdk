@@ -1189,8 +1189,13 @@ loop:
 	}
 
 	upgrades := &types.StoreUpgrades{}
-	for _, key := range unmounted {
-		upgrades.Deleted = append(upgrades.Deleted, key.Name())
+	if rs.restoreUpgrades != nil {
+		for _, name := range rs.restoreUpgrades.Deleted {
+			// A mounted deleted store is deleted too, as the upgrade store loader does.
+			if inSnapshot[name] {
+				upgrades.Deleted = append(upgrades.Deleted, name)
+			}
+		}
 	}
 	cInfo := rs.buildCommitInfo(int64(height))
 	storeInfos := cInfo.StoreInfos[:0]

@@ -203,3 +203,15 @@ func TestMultistoreLoad_RestoreUpgradesNeedRestore(t *testing.T) {
 	ms.SetRestoreStoreUpgrades(&types.StoreUpgrades{Added: []string{"added"}, Deleted: []string{"removed"}})
 	require.ErrorContains(t, ms.LoadLatestVersion(), "version of store added mismatch")
 }
+
+// TestMultistoreRestore_DeletedStoreStillMounted restores into a node that still mounts the
+// store the upgrade deletes, which the upgrade store loader supports.
+func TestMultistoreRestore_DeletedStoreStillMounted(t *testing.T) {
+	f := newUpgradeFixture(t)
+
+	target := newUpgradeStore(t, dbm.NewMemDB(), nil, f.restore, "keep", "removed", "added")
+	_, err := target.Restore(f.height, snapshottypes.CurrentFormat, snapshotReader(t, f.source, f.height))
+	require.NoError(t, err)
+	require.Equal(t, f.sourceID, target.LastCommitID())
+	require.Equal(t, f.wantNext, setAndCommit(t, target, f.next))
+}

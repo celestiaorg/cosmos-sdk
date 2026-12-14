@@ -1150,7 +1150,7 @@ func (s *KeeperTestSuite) TestImportConsKeyRotationsRoundTrip() {
 	// validator B is gone, so only its rotation state is imported.
 	s.SetupTest()
 	s.bondedValidatorWithConsKey(valAddrA, newPkA)
-	require.NoError(s.stakingKeeper.ImportConsKeyRotations(s.ctx, histories, pending))
+	require.NoError(s.stakingKeeper.ImportConsKeyRotations(s.ctx, s.ctx.BlockHeight(), histories, pending))
 
 	// the removed validator's pending locks still round trip with the correct
 	// kinds despite the missing validator record.
@@ -1224,7 +1224,7 @@ func (s *KeeperTestSuite) TestImportConsKeyRotationsAppliedAndPending() {
 	// restart from the export, the validator is live on pk1 as it was at export
 	s.SetupTest()
 	s.bondedValidatorWithConsKey(valAddr, pk1)
-	require.NoError(s.stakingKeeper.ImportConsKeyRotations(s.ctx, histories, pending))
+	require.NoError(s.stakingKeeper.ImportConsKeyRotations(s.ctx, s.ctx.BlockHeight(), histories, pending))
 
 	// only the pending rotation's old key is PendingFrom, the applied rotation's
 	// old key stays RotatedFrom so evidence for it still resolves
@@ -1282,7 +1282,7 @@ func (s *KeeperTestSuite) TestConsKeyRotationGenesisRoundTrip() {
 	// retirement queue are all restored.
 	s.SetupTest()
 	s.ctx = s.ctx.WithBlockHeight(100)
-	require.NoError(s.stakingKeeper.ImportConsKeyRotations(s.ctx, histories, nil))
+	require.NoError(s.stakingKeeper.ImportConsKeyRotations(s.ctx, s.ctx.BlockHeight(), histories, nil))
 
 	hasGate, err := s.stakingKeeper.HasConsKeyRotationInUnbondingWindow(s.ctx, valAddr)
 	require.NoError(err)

@@ -131,6 +131,12 @@ message PendingConsensusKeyRotation {
   google.protobuf.Any new_pubkey = 2 [(cosmos_proto.accepts_interface) = "cosmos.crypto.PubKey"];
 
   // apply_height is the block height where the SDK-side state update should
-  // occur.
+  // occur if the chain restarts at the height after the export. InitGenesis
+  // reschedules it from the actual initial height using effective.
   int64 apply_height = 3;
+
+  // effective reports whether the consensus engine already uses new_pubkey at
+  // the height after the export. InitGenesis applies an effective rotation at
+  // the initial height, and any other two blocks later.
+  bool effective = 4;
 }

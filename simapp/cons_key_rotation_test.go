@@ -2,6 +2,7 @@ package simapp
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand"
 	"testing"
 	"time"
@@ -60,6 +61,8 @@ type consChain struct {
 	evidence   []abci.Misbehavior // delivered with the next block
 	now        time.Time
 	blockTimes map[int64]time.Time
+
+	initialHeight int64 // first height after a restart
 }
 
 func newConsChain(t *testing.T, pubKeyTypes []string, accounts ...*secp256k1.PrivKey) *consChain {
@@ -156,7 +159,7 @@ func newConsChain(t *testing.T, pubKeyTypes []string, accounts ...*secp256k1.Pri
 func (c *consChain) block(txs ...[]byte) *abci.ResponseFinalizeBlock {
 	c.t.Helper()
 
-	height := c.app.LastBlockHeight() + 1
+	height := max(c.app.LastBlockHeight()+1, c.initialHeight)
 	c.now = c.now.Add(time.Second)
 	c.blockTimes[height] = c.now
 
@@ -186,6 +189,33 @@ func (c *consChain) block(txs ...[]byte) *abci.ResponseFinalizeBlock {
 	c.requireHistoricalInfo(height, !slashed)
 
 	return res
+}
+
+// restart starts a new chain at initialHeight from an export, the way
+// celestia-core starts one from a genesis file.
+func (c *consChain) restart(exported servertypes.ExportedApp, initialHeight int64) {
+	c.t.Helper()
+
+	vals := make([]*cmttypes.Validator, len(exported.Validators))
+	updates := make([]abci.ValidatorUpdate, len(exported.Validators))
+	for i, v := range exported.Validators {
+		vals[i] = cmttypes.NewValidator(v.PubKey, v.Power)
+		updates[i] = cmttypes.TM2PB.ValidatorUpdate(vals[i])
+	}
+	app := NewSimApp(log.NewNopLogger(), dbm.NewMemDB(), nil, true, simtestutil.NewAppOptionsWithFlagHome(c.t.TempDir()))
+	_, err := app.InitChain(&abci.RequestInitChain{
+		Time:            c.now,
+		Validators:      updates,
+		ConsensusParams: &exported.ConsensusParams,
+		AppStateBytes:   exported.AppState,
+		InitialHeight:   initialHeight,
+	})
+	require.NoError(c.t, err)
+
+	valSet := cmttypes.NewValidatorSet(vals)
+	c.app, c.initialHeight = app, initialHeight
+	c.vals, c.nextVals = valSet, valSet.CopyIncrementProposerPriority(1)
+	c.lastCommit = abci.CommitInfo{}
 }
 
 // requireHistoricalInfo checks that the staking snapshot taken at height
@@ -1249,5 +1279,46 @@ func TestConsKeyRotationExportImport(t *testing.T) {
 		locked, err := imported.StakingKeeper.IsConsAddrLockedByRotation(ctx, sdk.GetConsAddress(pk))
 		require.NoError(t, err)
 		require.True(t, locked)
+	}
+}
+
+// TestConsKeyRotationRestartAtLaterHeight restarts from an export taken at E
+// while a rotation is pending, at E+1, at the later heights a hard fork uses,
+// and at height 1 after a zero-height export. A rotation submitted at E is not
+// yet effective at E+1; one submitted at E-1 is.
+func TestConsKeyRotationRestartAtLaterHeight(t *testing.T) {
+	run := func(t *testing.T, blocksAfterRotation int, forZeroHeight bool, gap int64) {
+		operator := secp256k1.GenPrivKey()
+		c := newConsChain(t, bothKeyTypes, operator)
+		oldPk, newPk := c.newEd25519(), c.newMlDsa65()
+		c.createValidator(operator, oldPk, 1)
+		requireTxOK(t, c.block(c.tx(operator, 0, rotateMsg(t, operator, newPk))))
+		for range blocksAfterRotation {
+			c.block()
+		}
+
+		exported, err := c.app.ExportAppStateAndValidators(forZeroHeight, nil, nil)
+		require.NoError(t, err)
+		initialHeight := int64(1)
+		if !forZeroHeight {
+			initialHeight = c.app.LastBlockHeight() + gap
+		}
+		c.restart(exported, initialHeight)
+		for range 4 {
+			c.block()
+		}
+		c.requireLiveKey(operator, newPk)
+		c.requireNoLiveKey(oldPk)
+	}
+
+	for _, blocksAfterRotation := range []int{0, 1} {
+		for _, gap := range []int64{1, 2, 11} {
+			t.Run(fmt.Sprintf("rotation at E-%d, restart at E+%d", blocksAfterRotation, gap), func(t *testing.T) {
+				run(t, blocksAfterRotation, false, gap)
+			})
+		}
+		t.Run(fmt.Sprintf("rotation at E-%d, zero-height restart", blocksAfterRotation), func(t *testing.T) {
+			run(t, blocksAfterRotation, true, 0)
+		})
 	}
 }

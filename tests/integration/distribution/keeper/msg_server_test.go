@@ -23,6 +23,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/runtime"
 	"github.com/cosmos/cosmos-sdk/testutil/integration"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	moduletestutil "github.com/cosmos/cosmos-sdk/types/module/testutil"
 	"github.com/cosmos/cosmos-sdk/x/auth"
 	authkeeper "github.com/cosmos/cosmos-sdk/x/auth/keeper"
@@ -967,12 +968,14 @@ func TestMsgDepositValidatorRewardsPool(t *testing.T) {
 			},
 		},
 		{
-			name: "happy path (non-staking token)",
+			name: "non-staking token",
 			msg: &distrtypes.MsgDepositValidatorRewardsPool{
 				Depositor:        addr.String(),
 				ValidatorAddress: valAddr1.String(),
 				Amount:           amt,
 			},
+			expErr:    true,
+			expErrMsg: "only the bond denom",
 		},
 		{
 			name: "invalid validator",
@@ -1020,6 +1023,97 @@ func TestMsgDepositValidatorRewardsPool(t *testing.T) {
 	}
 }
 
+// TestMsgDepositValidatorRewardsPoolDenoms checks that a deposit of the bond
+// denom is split between commission and rewards, and that a deposit that
+// contains another denom is rejected and leaves the state unchanged.
+func TestMsgDepositValidatorRewardsPoolDenoms(t *testing.T) {
+	t.Parallel()
+	f := initFixture(t)
+
+	require.NoError(t, f.distrKeeper.Params.Set(f.sdkCtx, distrtypes.DefaultParams()))
+	require.NoError(t, f.distrKeeper.FeePool.Set(f.sdkCtx, distrtypes.InitialFeePool()))
+
+	bondDenom, err := f.stakingKeeper.BondDenom(f.sdkCtx)
+	require.NoError(t, err)
+	const otherDenom = "foo"
+
+	depositor := sdk.AccAddress("depositor")
+	valAddr := sdk.ValAddress(PKS[0].Address())
+	funds := sdk.NewCoins(sdk.NewInt64Coin(bondDenom, 1000), sdk.NewInt64Coin(otherDenom, 1000))
+	for _, addr := range []sdk.AccAddress{depositor, sdk.AccAddress(valAddr)} {
+		require.NoError(t, f.bankKeeper.MintCoins(f.sdkCtx, minttypes.ModuleName, funds))
+		require.NoError(t, f.bankKeeper.SendCoinsFromModuleToAccount(f.sdkCtx, minttypes.ModuleName, addr, funds))
+	}
+
+	// create a validator with 25% commission
+	tstaking := stakingtestutil.NewHelper(t, f.sdkCtx, f.stakingKeeper)
+	tstaking.Commission = stakingtypes.NewCommissionRates(math.LegacyNewDecWithPrec(25, 2), math.LegacyNewDecWithPrec(5, 1), math.LegacyNewDec(0))
+	tstaking.CreateValidator(valAddr, valConsPk0, math.NewInt(100), true)
+
+	type state struct {
+		depositor   sdk.Coins
+		module      sdk.Coins
+		commission  sdk.DecCoins
+		current     sdk.DecCoins
+		outstanding sdk.DecCoins
+	}
+	readState := func() state {
+		commission, err := f.distrKeeper.GetValidatorAccumulatedCommission(f.sdkCtx, valAddr)
+		require.NoError(t, err)
+		current, err := f.distrKeeper.GetValidatorCurrentRewards(f.sdkCtx, valAddr)
+		require.NoError(t, err)
+		outstanding, err := f.distrKeeper.GetValidatorOutstandingRewards(f.sdkCtx, valAddr)
+		require.NoError(t, err)
+		return state{
+			depositor:   f.bankKeeper.GetAllBalances(f.sdkCtx, depositor),
+			module:      f.bankKeeper.GetAllBalances(f.sdkCtx, f.accountKeeper.GetModuleAddress(distrtypes.ModuleName)),
+			commission:  commission.Commission,
+			current:     current.Rewards,
+			outstanding: outstanding.Rewards,
+		}
+	}
+
+	msgServer := distrkeeper.NewMsgServerImpl(f.distrKeeper)
+	deposit := func(amount sdk.Coins) error {
+		_, err := msgServer.DepositValidatorRewardsPool(f.sdkCtx, &distrtypes.MsgDepositValidatorRewardsPool{
+			Depositor:        depositor.String(),
+			ValidatorAddress: valAddr.String(),
+			Amount:           amount,
+		})
+		return err
+	}
+
+	rejected := []struct {
+		name   string
+		amount sdk.Coins
+	}{
+		{"other denom", sdk.NewCoins(sdk.NewInt64Coin(otherDenom, 100))},
+		{"bond denom and other denom", sdk.NewCoins(sdk.NewInt64Coin(bondDenom, 100), sdk.NewInt64Coin(otherDenom, 100))},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			before := readState()
+			err := deposit(tc.amount)
+			require.ErrorIs(t, err, sdkerrors.ErrInvalidRequest)
+			require.ErrorContains(t, err, otherDenom)
+			require.Equal(t, before, readState())
+		})
+	}
+
+	t.Run("bond denom", func(t *testing.T) {
+		before := readState()
+		require.NoError(t, deposit(sdk.NewCoins(sdk.NewInt64Coin(bondDenom, 100))))
+		after := readState()
+
+		dec := func(n int64) sdk.DecCoins { return sdk.NewDecCoins(sdk.NewInt64DecCoin(bondDenom, n)) }
+		require.Equal(t, before.depositor.Sub(sdk.NewInt64Coin(bondDenom, 100)), after.depositor)
+		require.Equal(t, before.module.Add(sdk.NewInt64Coin(bondDenom, 100)), after.module)
+		require.Equal(t, before.commission.Add(dec(25)...), after.commission)
+		require.Equal(t, before.current.Add(dec(75)...), after.current)
+		require.Equal(t, before.outstanding.Add(dec(100)...), after.outstanding)
+	})
+}
+
 func TestCannotDepositIfRewardPoolFull(t *testing.T) {
 	f := initFixture(t)
 	err := f.distrKeeper.FeePool.Set(f.sdkCtx, distrtypes.FeePool{
@@ -1048,10 +1142,12 @@ func TestCannotDepositIfRewardPoolFull(t *testing.T) {
 	_, err = f.stakingKeeper.EndBlocker(f.sdkCtx)
 	assert.NilError(t, err)
 
-	testDenom := "utesttest"
+	// deposits must be in the bond denom, so mint the largest amount of it
+	// that the supply allows.
 	maxSupply, ok := math.NewIntFromString("115792089237316195423570985008687907853269984665640564039457584007913129639934")
 	assert.Assert(t, ok)
-	maxCoins := sdk.NewCoins(sdk.NewCoin(testDenom, maxSupply))
+	supply := f.bankKeeper.GetSupply(f.sdkCtx, sdk.DefaultBondDenom)
+	maxCoins := sdk.NewCoins(sdk.NewCoin(sdk.DefaultBondDenom, maxSupply.Sub(supply.Amount)))
 	assert.NilError(t, f.bankKeeper.MintCoins(f.sdkCtx, minttypes.ModuleName, maxCoins))
 	assert.NilError(t, f.bankKeeper.SendCoinsFromModuleToAccount(f.sdkCtx, minttypes.ModuleName, sdk.AccAddress(operatorAddr), maxCoins))
 

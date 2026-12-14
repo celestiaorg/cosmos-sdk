@@ -2,6 +2,7 @@ package ante_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	txsigning "cosmossdk.io/x/tx/signing"
 
 	"github.com/cosmos/cosmos-sdk/codec"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	kmultisig "github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
@@ -21,6 +23,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/testutil/testdata"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
 	"github.com/cosmos/cosmos-sdk/x/auth/migrations/legacytx"
@@ -511,4 +514,53 @@ func TestSigVerificationWithSignatureVerifier(t *testing.T) {
 		require.NoError(t, run(t, verifier, tx))
 		require.False(t, called, "the recheck skip must short-circuit before the verifier")
 	})
+}
+
+// TestSetPubKeyNestedMultisigEvents checks that SetPubKeyDecorator emits one
+// signature event per level for a multisig of the maximum nesting depth.
+func TestSetPubKeyNestedMultisigEvents(t *testing.T) {
+	suite := SetupTestSuite(t, true)
+	_, _, addr := testdata.KeyTestPubAddr()
+	suite.accountKeeper.SetAccount(suite.ctx, suite.accountKeeper.NewAccountWithAddress(suite.ctx, addr))
+
+	const depth = authtx.MaxMultisigDepth
+	mode := &txtypes.ModeInfo{Sum: &txtypes.ModeInfo_Single_{Single: &txtypes.ModeInfo_Single{Mode: signing.SignMode_SIGN_MODE_DIRECT}}}
+	sig := make([]byte, 64)
+	wantSigs := []string{base64.StdEncoding.EncodeToString(sig)}
+	for range depth {
+		bits := cryptotypes.NewCompactBitArray(1)
+		bits.SetIndex(0, true)
+		mode = &txtypes.ModeInfo{Sum: &txtypes.ModeInfo_Multi_{Multi: &txtypes.ModeInfo_Multi{Bitarray: bits, ModeInfos: []*txtypes.ModeInfo{mode}}}}
+		var err error
+		sig, err = (&cryptotypes.MultiSignature{Signatures: [][]byte{sig}}).Marshal()
+		require.NoError(t, err)
+		wantSigs = append(wantSigs, base64.StdEncoding.EncodeToString(sig))
+	}
+	msgAny, err := codectypes.NewAnyWithValue(testdata.NewTestMsg(addr))
+	require.NoError(t, err)
+	body, err := (&txtypes.TxBody{Messages: []*codectypes.Any{msgAny}}).Marshal()
+	require.NoError(t, err)
+	authInfo, err := (&txtypes.AuthInfo{
+		SignerInfos: []*txtypes.SignerInfo{{ModeInfo: mode}},
+		Fee:         &txtypes.Fee{GasLimit: 200_000},
+	}).Marshal()
+	require.NoError(t, err)
+	raw, err := (&txtypes.TxRaw{BodyBytes: body, AuthInfoBytes: authInfo, Signatures: [][]byte{sig}}).Marshal()
+	require.NoError(t, err)
+
+	decoded, err := suite.clientCtx.TxConfig.TxDecoder()(raw)
+	require.NoError(t, err)
+	antehandler := sdk.ChainAnteDecorators(ante.NewSetPubKeyDecorator(suite.accountKeeper))
+	ctx, err := antehandler(suite.ctx.WithEventManager(sdk.NewEventManager()), decoded, false)
+	require.NoError(t, err)
+
+	var gotSigs []string
+	for _, event := range ctx.EventManager().Events() {
+		for _, attr := range event.Attributes {
+			if attr.Key == sdk.AttributeKeySignature {
+				gotSigs = append(gotSigs, attr.Value)
+			}
+		}
+	}
+	require.Equal(t, wantSigs, gotSigs)
 }

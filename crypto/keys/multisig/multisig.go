@@ -58,6 +58,10 @@ func (m *LegacyAminoPubKey) VerifyMultisignature(getSignBytes multisigtypes.GetS
 	if len(pubKeys) != size {
 		return fmt.Errorf("bit array size is incorrect, expecting: %d", len(pubKeys))
 	}
+	// ensure the threshold is between 1 and the number of keys
+	if m.Threshold == 0 || uint64(m.Threshold) > uint64(len(pubKeys)) {
+		return fmt.Errorf("threshold %d is invalid for %d public keys", m.Threshold, len(pubKeys))
+	}
 	// ensure size of signature list
 	if len(sigs) < int(m.Threshold) || len(sigs) > size {
 		return fmt.Errorf("signature size is incorrect %d", len(sigs))

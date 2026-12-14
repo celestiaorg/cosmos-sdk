@@ -8,6 +8,11 @@ import (
 
 	storetypes "cosmossdk.io/store/types"
 
+	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
+
+	"github.com/cosmos/cosmos-sdk/codec/legacy"
+	kmultisig "github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	"github.com/cosmos/cosmos-sdk/crypto/types/multisig"
@@ -16,6 +21,7 @@ import (
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
+	"github.com/cosmos/cosmos-sdk/x/auth/migrations/legacytx"
 )
 
 func TestValidateBasic(t *testing.T) {
@@ -238,6 +244,53 @@ func TestConsumeGasForTxSizeMlDsa65(t *testing.T) {
 			require.GreaterOrEqual(t, consumedSimGas, expectedGas, "simulation underestimates ML-DSA-65 tx size gas")
 		})
 	}
+}
+
+// TestConsumeGasForTxSizeHybridMultisig checks that simulation charges a hybrid
+// multisig the same way as any multisig: a 64-byte placeholder signature times
+// TxSigLimit. The pubkey in that placeholder already covers the ML-DSA-65
+// signature, so a larger placeholder would only overcharge.
+func TestConsumeGasForTxSizeHybridMultisig(t *testing.T) {
+	suite := SetupTestSuite(t, true)
+	mlPriv, err := mldsa65.GenPrivKey()
+	require.NoError(t, err)
+	secpPub := secp256k1.GenPrivKey().PubKey()
+	hybrid := kmultisig.NewLegacyAminoPubKey(2, []cryptotypes.PubKey{secpPub, mlPriv.PubKey()})
+	addr := sdk.AccAddress(hybrid.Address())
+
+	acc := suite.accountKeeper.NewAccountWithAddress(suite.ctx, addr)
+	require.NoError(t, acc.SetPubKey(hybrid))
+	suite.accountKeeper.SetAccount(suite.ctx, acc)
+
+	suite.txBuilder = suite.clientCtx.TxConfig.NewTxBuilder()
+	require.NoError(t, suite.txBuilder.SetMsgs(testdata.NewTestMsg(addr)))
+	suite.txBuilder.SetFeeAmount(testdata.NewTestFeeAmount())
+	suite.txBuilder.SetGasLimit(testdata.NewTestGasLimit())
+	require.NoError(t, suite.txBuilder.SetSignatures(signing.SignatureV2{
+		Data: &signing.MultiSignatureData{},
+	}))
+	simTx := suite.txBuilder.GetTx()
+	simTxBytes, err := suite.clientCtx.TxConfig.TxEncoder()(simTx)
+	require.NoError(t, err)
+
+	params := suite.accountKeeper.GetParams(suite.ctx)
+	placeholder := legacy.Cdc.MustMarshal(legacytx.StdSignature{ //nolint:staticcheck // SA1019: matches the decorator
+		Signature: make([]byte, 64),
+		PubKey:    hybrid,
+	})
+	expectedGas := params.TxSizeCostPerByte * (storetypes.Gas(len(simTxBytes)) + storetypes.Gas(len(placeholder)+6)*params.TxSigLimit)
+
+	// The estimate must still cover the real signatures and pubkey.
+	realSigBytes := cmtmldsa65.SignatureSize + 64 + len(legacy.Cdc.MustMarshal(hybrid))
+	require.Greater(t, expectedGas-params.TxSizeCostPerByte*storetypes.Gas(len(simTxBytes)), params.TxSizeCostPerByte*storetypes.Gas(realSigBytes))
+
+	antehandler := sdk.ChainAnteDecorators(ante.NewConsumeGasForTxSizeDecorator(suite.accountKeeper))
+	// Zero store gas so that only the tx size charge is measured.
+	ctx := suite.ctx.WithTxBytes(simTxBytes).WithKVGasConfig(storetypes.GasConfig{})
+	before := ctx.GasMeter().GasConsumed()
+	ctx, err = antehandler(ctx, simTx, true)
+	require.NoError(t, err)
+	require.Equal(t, expectedGas, ctx.GasMeter().GasConsumed()-before)
 }
 
 func TestTxHeightTimeoutDecorator(t *testing.T) {

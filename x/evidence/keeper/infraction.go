@@ -21,7 +21,7 @@ import (
 // - the evidence is too old
 // - the validator is unbonded or does not exist
 // - the signing info does not exist (will panic)
-// - is already tombstoned
+// - the validator is already tombstoned and jailed
 //
 // TODO: Some of the invalid constraints listed above may need to be reconsidered
 // in the case of a lunatic attack.
@@ -101,8 +101,10 @@ func (k Keeper) handleEquivocationEvidence(ctx context.Context, evidence *types.
 		panic(fmt.Sprintf("expected signing info for validator %s but not found", currentConsAddr))
 	}
 
-	// ignore if the validator is already tombstoned
-	if k.slashingKeeper.IsTombstoned(ctx, currentConsAddr) {
+	// Ignore evidence for a validator that is tombstoned and jailed: it was
+	// already punished. A tombstoned validator that is not jailed is punished.
+	tombstoned := k.slashingKeeper.IsTombstoned(ctx, currentConsAddr)
+	if tombstoned && validator.IsJailed() {
 		logger.Info(
 			"ignored equivocation; validator already tombstoned",
 			"validator", currentConsAddr,
@@ -163,9 +165,12 @@ func (k Keeper) handleEquivocationEvidence(ctx context.Context, evidence *types.
 		return err
 	}
 
-	err = k.slashingKeeper.Tombstone(ctx, currentConsAddr)
-	if err != nil {
-		return err
+	// Tombstone returns an error for signing info that is already tombstoned.
+	if !tombstoned {
+		err = k.slashingKeeper.Tombstone(ctx, currentConsAddr)
+		if err != nil {
+			return err
+		}
 	}
 	return k.Evidences.Set(ctx, evidence.Hash(), evidence)
 }

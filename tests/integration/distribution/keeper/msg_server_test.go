@@ -633,6 +633,24 @@ func TestMsgFundCommunityPool(t *testing.T) {
 			expErrMsg: "insufficient funds",
 		},
 		{
+			name: "denom other than the bond denom",
+			msg: &distrtypes.MsgFundCommunityPool{
+				Amount:    sdk.NewCoins(sdk.NewCoin("other", math.NewInt(100))),
+				Depositor: addr.String(),
+			},
+			expErr:    true,
+			expErrMsg: "only the bond denom stake is accepted",
+		},
+		{
+			name: "bond denom with another denom",
+			msg: &distrtypes.MsgFundCommunityPool{
+				Amount:    sdk.NewCoins(sdk.NewCoin("stake", math.NewInt(100)), sdk.NewCoin("other", math.NewInt(100))),
+				Depositor: addr.String(),
+			},
+			expErr:    true,
+			expErrMsg: "only the bond denom stake is accepted",
+		},
+		{
 			name: "valid message",
 			msg: &distrtypes.MsgFundCommunityPool{
 				Amount:    sdk.NewCoins(sdk.NewCoin("stake", math.NewInt(100))),
@@ -651,6 +669,11 @@ func TestMsgFundCommunityPool(t *testing.T) {
 			)
 			if tc.expErr {
 				assert.ErrorContains(t, err, tc.expErrMsg)
+
+				// a rejected message leaves the community pool unchanged
+				feePool, err := f.distrKeeper.FeePool.Get(f.sdkCtx)
+				require.NoError(t, err)
+				assert.DeepEqual(t, initPool.CommunityPool, feePool.CommunityPool)
 			} else {
 				assert.NilError(t, err)
 				assert.Assert(t, res != nil)

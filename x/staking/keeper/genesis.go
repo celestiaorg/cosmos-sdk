@@ -27,7 +27,8 @@ func (k Keeper) InitGenesis(ctx context.Context, data *types.GenesisState) (res 
 	// first TM block is at height 1, so state updates applied from
 	// genesis.json are in block 0.
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
-	exportedInitialHeight := sdkCtx.BlockHeight()
+	// InitChain runs at height 0 for a chain that starts at height 1.
+	initialHeight := max(sdkCtx.BlockHeight(), 1)
 	sdkCtx = sdkCtx.WithBlockHeight(1 - sdk.ValidatorUpdateDelay)
 	ctx = sdkCtx
 
@@ -208,7 +209,7 @@ func (k Keeper) InitGenesis(ctx context.Context, data *types.GenesisState) (res 
 		panic(fmt.Sprintf("%s module account has not been set", types.KeyRotationFeePoolName))
 	}
 
-	if err := k.ImportConsKeyRotations(ctx, data.ConsensusKeyRotationHistory, data.PendingConsensusKeyRotations); err != nil {
+	if err := k.ImportConsKeyRotations(ctx, initialHeight, data.ConsensusKeyRotationHistory, data.PendingConsensusKeyRotations); err != nil {
 		panic(err)
 	}
 
@@ -235,7 +236,7 @@ func (k Keeper) InitGenesis(ctx context.Context, data *types.GenesisState) (res 
 				panic(fmt.Sprintf("validator %s not found", lv.Address))
 			}
 
-			pk, err := pendingRotations.EffectiveKeyForGenesis(valAddr, validator, exportedInitialHeight)
+			pk, err := pendingRotations.EffectiveKeyForGenesis(valAddr, validator, initialHeight)
 			if err != nil {
 				panic(err)
 			}

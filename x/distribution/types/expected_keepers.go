@@ -38,7 +38,7 @@ type BankKeeper interface {
 type StakingKeeper interface {
 	ValidatorAddressCodec() address.Codec
 	ConsensusAddressCodec() address.Codec
-	// BondDenom returns the denom of the staking token.
+	// BondDenom returns the staking bond denom.
 	BondDenom(ctx context.Context) (string, error)
 	// iterate through validators by operator address, execute func for each validator
 	IterateValidators(context.Context,

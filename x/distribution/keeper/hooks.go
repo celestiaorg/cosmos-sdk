@@ -55,14 +55,7 @@ func (h Hooks) AfterValidatorRemoved(ctx context.Context, _ sdk.ConsAddress, val
 		coins, remainder := commission.TruncateDecimal()
 
 		// remainder to community pool
-		feePool, err := h.k.FeePool.Get(ctx)
-		if err != nil {
-			return err
-		}
-
-		feePool.CommunityPool = feePool.CommunityPool.Add(remainder...)
-		err = h.k.FeePool.Set(ctx, feePool)
-		if err != nil {
+		if err := h.k.addToFeePool(ctx, remainder); err != nil {
 			return err
 		}
 
@@ -83,14 +76,7 @@ func (h Hooks) AfterValidatorRemoved(ctx context.Context, _ sdk.ConsAddress, val
 	// Add outstanding to community pool
 	// The validator is removed only after it has no more delegations.
 	// This operation sends only the remaining dust to the community pool.
-	feePool, err := h.k.FeePool.Get(ctx)
-	if err != nil {
-		return err
-	}
-
-	feePool.CommunityPool = feePool.CommunityPool.Add(outstanding...)
-	err = h.k.FeePool.Set(ctx, feePool)
-	if err != nil {
+	if err := h.k.addToFeePool(ctx, outstanding); err != nil {
 		return err
 	}
 

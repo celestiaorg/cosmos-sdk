@@ -59,20 +59,13 @@ func (k Keeper) IncrementValidatorPeriod(ctx context.Context, val stakingtypes.V
 
 		// can't calculate ratio for zero-token validators
 		// ergo we instead add to the community pool
-		feePool, err := k.FeePool.Get(ctx)
-		if err != nil {
-			return 0, err
-		}
-
 		outstanding, err := k.GetValidatorOutstandingRewards(ctx, valBz)
 		if err != nil {
 			return 0, err
 		}
 
-		feePool.CommunityPool = feePool.CommunityPool.Add(rewards.Rewards...)
 		outstanding.Rewards = outstanding.GetRewards().Sub(rewards.Rewards)
-		err = k.FeePool.Set(ctx, feePool)
-		if err != nil {
+		if err := k.addToFeePool(ctx, rewards.Rewards); err != nil {
 			return 0, err
 		}
 

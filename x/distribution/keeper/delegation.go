@@ -318,14 +318,7 @@ func (k Keeper) withdrawDelegationRewards(ctx context.Context, val stakingtypes.
 		return nil, err
 	}
 
-	feePool, err := k.FeePool.Get(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	feePool.CommunityPool = feePool.CommunityPool.Add(remainder...)
-	err = k.FeePool.Set(ctx, feePool)
-	if err != nil {
+	if err := k.addToFeePool(ctx, remainder); err != nil {
 		return nil, err
 	}
 

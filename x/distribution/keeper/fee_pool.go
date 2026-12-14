@@ -7,6 +7,22 @@ import (
 	"github.com/cosmos/cosmos-sdk/x/distribution/types"
 )
 
+// addToFeePool adds amount to the community pool. It does not read or write
+// the fee pool when amount is zero.
+func (k Keeper) addToFeePool(ctx context.Context, amount sdk.DecCoins) error {
+	if amount.IsZero() {
+		return nil
+	}
+
+	feePool, err := k.FeePool.Get(ctx)
+	if err != nil {
+		return err
+	}
+
+	feePool.CommunityPool = feePool.CommunityPool.Add(amount...)
+	return k.FeePool.Set(ctx, feePool)
+}
+
 // DistributeFromFeePool distributes funds from the distribution module account to
 // a receiver address while updating the community pool
 func (k Keeper) DistributeFromFeePool(ctx context.Context, amount sdk.Coins, receiveAddr sdk.AccAddress) error {

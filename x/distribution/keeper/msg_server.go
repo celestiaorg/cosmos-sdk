@@ -119,6 +119,16 @@ func (k msgServer) FundCommunityPool(ctx context.Context, msg *types.MsgFundComm
 		return nil, err
 	}
 
+	bondDenom, err := k.stakingKeeper.BondDenom(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// validateAmount guarantees a sorted amount with unique denoms
+	if len(msg.Amount) != 1 || msg.Amount[0].Denom != bondDenom {
+		return nil, errors.Wrapf(sdkerrors.ErrInvalidRequest, "invalid amount %s: only the bond denom %s is accepted", msg.Amount, bondDenom)
+	}
+
 	if err := k.Keeper.FundCommunityPool(ctx, msg.Amount, depositor); err != nil {
 		return nil, err
 	}

@@ -248,15 +248,18 @@ func SimulateMsgFundCommunityPool(txConfig client.TxConfig, ak types.AccountKeep
 		account := ak.GetAccount(ctx, funder.Address)
 		spendable := bk.SpendableCoins(ctx, account.GetAddress())
 
-		fundAmount := simtypes.RandSubsetCoins(r, spendable)
+		bondDenom, err := sk.BondDenom(ctx)
+		if err != nil {
+			return simtypes.NoOpMsg(types.ModuleName, sdk.MsgTypeURL(&types.MsgFundCommunityPool{}), "unable to get bond denom"), nil, err
+		}
+
+		// the message accepts the bond denom only
+		fundAmount := sdk.NewCoins(sdk.NewCoin(bondDenom, simtypes.RandSubsetCoins(r, spendable).AmountOf(bondDenom)))
 		if fundAmount.Empty() {
 			return simtypes.NoOpMsg(types.ModuleName, sdk.MsgTypeURL(&types.MsgFundCommunityPool{}), "fund amount is empty"), nil, nil
 		}
 
-		var (
-			fees sdk.Coins
-			err  error
-		)
+		var fees sdk.Coins
 
 		coins, hasNeg := spendable.SafeSub(fundAmount...)
 		if !hasNeg {

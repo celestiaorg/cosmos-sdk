@@ -181,6 +181,10 @@ func (k msgServer) DepositValidatorRewardsPool(ctx context.Context, msg *types.M
 		return nil, err
 	}
 
+	if err := k.validateBondDenom(ctx, msg.Amount); err != nil {
+		return nil, err
+	}
+
 	// deposit coins from depositor's account to the distribution module
 	if err := k.bankKeeper.SendCoinsFromAccountToModule(ctx, depositor, types.ModuleName, msg.Amount); err != nil {
 		return nil, err
@@ -255,6 +259,23 @@ func (k *Keeper) validateAuthority(authority string) error {
 
 	if k.authority != authority {
 		return errors.Wrapf(govtypes.ErrInvalidSigner, "invalid authority; expected %s, got %s", k.authority, authority)
+	}
+
+	return nil
+}
+
+// validateBondDenom returns an error if amount has a coin that is not in the
+// staking bond denom.
+func (k *Keeper) validateBondDenom(ctx context.Context, amount sdk.Coins) error {
+	bondDenom, err := k.stakingKeeper.BondDenom(ctx)
+	if err != nil {
+		return err
+	}
+
+	for _, coin := range amount {
+		if coin.Denom != bondDenom {
+			return errors.Wrapf(sdkerrors.ErrInvalidRequest, "invalid denom %s: only the bond denom %s is accepted", coin.Denom, bondDenom)
+		}
 	}
 
 	return nil

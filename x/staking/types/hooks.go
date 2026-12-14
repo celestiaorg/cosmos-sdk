@@ -9,7 +9,10 @@ import (
 )
 
 // combine multiple staking hooks, all hook functions are run in array sequence
-var _ StakingHooks = &MultiStakingHooks{}
+var (
+	_ StakingHooks         = &MultiStakingHooks{}
+	_ ConsKeyRotationHooks = &MultiStakingHooks{}
+)
 
 type MultiStakingHooks []StakingHooks
 
@@ -50,6 +53,21 @@ func (h MultiStakingHooks) AfterValidatorRemoved(ctx context.Context, consAddr s
 func (h MultiStakingHooks) AfterValidatorConsKeyUpdated(ctx context.Context, oldConsAddr, newConsAddr sdk.ConsAddress, valAddr sdk.ValAddress) error {
 	for i := range h {
 		if err := h[i].AfterValidatorConsKeyUpdated(ctx, oldConsAddr, newConsAddr, valAddr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// BeforeValidatorConsKeyRotated calls the hook on each registered hook that
+// implements ConsKeyRotationHooks.
+func (h MultiStakingHooks) BeforeValidatorConsKeyRotated(ctx context.Context, valAddr sdk.ValAddress, newConsAddr sdk.ConsAddress) error {
+	for i := range h {
+		rh, ok := h[i].(ConsKeyRotationHooks)
+		if !ok {
+			continue
+		}
+		if err := rh.BeforeValidatorConsKeyRotated(ctx, valAddr, newConsAddr); err != nil {
 			return err
 		}
 	}

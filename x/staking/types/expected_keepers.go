@@ -114,6 +114,12 @@ type StakingHooks interface {
 	AfterUnbondingInitiated(ctx context.Context, id uint64) error
 }
 
+// ConsKeyRotationHooks is an optional extension of StakingHooks. Staking calls
+// it before it accepts a consensus key rotation; an error rejects the rotation.
+type ConsKeyRotationHooks interface {
+	BeforeValidatorConsKeyRotated(ctx context.Context, valAddr sdk.ValAddress, newConsAddr sdk.ConsAddress) error
+}
+
 // StakingHooksWrapper is a wrapper for modules to inject StakingHooks using depinject.
 type StakingHooksWrapper struct{ StakingHooks }
 

@@ -10,9 +10,13 @@ import (
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/slashing/types"
+	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 )
 
-var _ types.StakingHooks = Hooks{}
+var (
+	_ types.StakingHooks                = Hooks{}
+	_ stakingtypes.ConsKeyRotationHooks = Hooks{}
+)
 
 // Hooks wrapper struct for slashing keeper
 type Hooks struct {
@@ -71,7 +75,13 @@ func (h Hooks) AfterValidatorRemoved(ctx context.Context, consAddr sdk.ConsAddre
 	return h.k.deleteAddrPubkeyRelation(ctx, crypto.Address(consAddr))
 }
 
-// AfterValidatorCreated adds the address-pubkey relation when a validator is created.
+// BeforeValidatorConsKeyRotated rejects a rotation to a tombstoned consensus key.
+func (h Hooks) BeforeValidatorConsKeyRotated(ctx context.Context, _ sdk.ValAddress, newConsAddr sdk.ConsAddress) error {
+	return h.k.rejectTombstoned(ctx, newConsAddr)
+}
+
+// AfterValidatorCreated adds the address-pubkey relation when a validator is
+// created. It rejects a validator whose consensus key is tombstoned.
 func (h Hooks) AfterValidatorCreated(ctx context.Context, valAddr sdk.ValAddress) error {
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	validator, err := h.k.sk.Validator(ctx, valAddr)
@@ -81,6 +91,10 @@ func (h Hooks) AfterValidatorCreated(ctx context.Context, valAddr sdk.ValAddress
 
 	consPk, err := validator.ConsPubKey()
 	if err != nil {
+		return err
+	}
+
+	if err := h.k.rejectTombstoned(ctx, sdk.GetConsAddress(consPk)); err != nil {
 		return err
 	}
 

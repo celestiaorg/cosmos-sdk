@@ -273,7 +273,8 @@ func InvokeSetStakingHooks(
 			return fmt.Errorf("can't find staking hooks for module %s", modName)
 		}
 
-		multiHooks = append(multiHooks, hook)
+		// unwrap so optional hook interfaces stay visible to staking
+		multiHooks = append(multiHooks, hook.StakingHooks)
 	}
 
 	keeper.SetHooks(multiHooks)

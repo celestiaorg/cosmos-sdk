@@ -696,6 +696,13 @@ func (k msgServer) RotateConsPubKey(ctx context.Context, msg *types.MsgRotateCon
 		return nil, types.ErrExceedingMaxConsPubKeyRotations
 	}
 
+	// let other modules reject the new key before any state is written
+	if hooks, ok := k.Hooks().(types.ConsKeyRotationHooks); ok {
+		if err := hooks.BeforeValidatorConsKeyRotated(ctx, valAddr, newConsAddr); err != nil {
+			return nil, err
+		}
+	}
+
 	// route the rotation fee through the dedicated key rotation fee pool
 	// module account before burning. The pool is a burner module account so
 	// the fee is fully removed from supply and never mingles with bonded or

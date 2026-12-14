@@ -45,6 +45,54 @@ func (s *KeeperTestSuite) TestAfterValidatorCreatedOrRemoved() {
 	_, err = keeper.GetPubkey(ctx, addr.Bytes())
 	require.Error(err)
 }
+
+func (s *KeeperTestSuite) TestAfterValidatorCreatedTombstoned() {
+	ctx, keeper := s.ctx, s.slashingKeeper
+	require := s.Require()
+
+	for _, tombstoned := range []bool{true, false} {
+		_, pubKey, addr := testdata.KeyTestPubAddr()
+		valAddr := sdk.ValAddress(addr)
+		newConsAddr := sdk.ConsAddress(addr)
+		validator, err := stakingtypes.NewValidator(valAddr.String(), pubKey, stakingtypes.Description{})
+		require.NoError(err)
+
+		// signing info that a removed validator left behind
+		info := slashingtypes.NewValidatorSigningInfo(newConsAddr, 10, 3, time.Unix(100, 0), tombstoned, 1)
+		require.NoError(keeper.SetValidatorSigningInfo(ctx, newConsAddr, info))
+
+		s.stakingKeeper.EXPECT().Validator(ctx, valAddr).Return(validator, nil)
+		err = keeper.Hooks().AfterValidatorCreated(ctx, valAddr)
+		_, pubkeyErr := keeper.GetPubkey(ctx, addr.Bytes())
+		if tombstoned {
+			require.ErrorIs(err, slashingtypes.ErrValidatorTombstoned)
+			require.Error(pubkeyErr)
+		} else {
+			require.NoError(err)
+			require.NoError(pubkeyErr)
+		}
+	}
+}
+
+func (s *KeeperTestSuite) TestBeforeValidatorConsKeyRotated() {
+	ctx, keeper := s.ctx, s.slashingKeeper
+	require := s.Require()
+
+	newConsAddr := sdk.ConsAddress(ed25519.GenPrivKey().PubKey().Address())
+	valAddr := sdk.ValAddress(ed25519.GenPrivKey().PubKey().Address())
+
+	// no signing info
+	require.NoError(keeper.Hooks().BeforeValidatorConsKeyRotated(ctx, valAddr, newConsAddr))
+
+	info := slashingtypes.NewValidatorSigningInfo(newConsAddr, 10, 3, time.Unix(100, 0), false, 1)
+	require.NoError(keeper.SetValidatorSigningInfo(ctx, newConsAddr, info))
+	require.NoError(keeper.Hooks().BeforeValidatorConsKeyRotated(ctx, valAddr, newConsAddr))
+
+	info.Tombstoned = true
+	require.NoError(keeper.SetValidatorSigningInfo(ctx, newConsAddr, info))
+	require.ErrorIs(keeper.Hooks().BeforeValidatorConsKeyRotated(ctx, valAddr, newConsAddr), slashingtypes.ErrValidatorTombstoned)
+}
+
 func (s *KeeperTestSuite) TestAfterValidatorConsKeyUpdated() {
 	ctx, keeper := s.ctx, s.slashingKeeper
 	require := s.Require()

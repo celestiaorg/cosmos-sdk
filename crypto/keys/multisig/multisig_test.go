@@ -116,6 +116,30 @@ func TestVerifyMultisignature(t *testing.T) {
 			true,
 		},
 		{
+			"zero threshold",
+			func(require *require.Assertions) {
+				key := kmultisig.NewLegacyAminoPubKey(1, generatePubKeys(3))
+				key.Threshold = 0
+				pk = key
+				sig = multisig.NewMultisig(3)
+			},
+			false,
+		},
+		{
+			"threshold above the number of keys",
+			func(require *require.Assertions) {
+				pubKeys, sigs := generatePubKeysAndSignatures(3, msg)
+				key := kmultisig.NewLegacyAminoPubKey(3, pubKeys)
+				key.Threshold = 4
+				pk = key
+				sig = multisig.NewMultisig(3)
+				for i := range sigs {
+					require.NoError(multisig.AddSignatureFromPubKey(sig, sigs[i], pubKeys[i], pubKeys))
+				}
+			},
+			false,
+		},
+		{
 			"wrong size for sig bit array",
 			func(require *require.Assertions) {
 				pubKeys := generatePubKeys(3)

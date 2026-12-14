@@ -82,6 +82,12 @@ func newTxDecoder(cdc codec.Codec, strict bool) sdk.TxDecoder {
 			return nil, errorsmod.Wrap(sdkerrors.ErrTxDecode, err.Error())
 		}
 
+		for _, signer := range authInfo.SignerInfos {
+			if err := checkMultisigDepth(signer.ModeInfo, 0); err != nil {
+				return nil, errorsmod.Wrap(sdkerrors.ErrTxDecode, err.Error())
+			}
+		}
+
 		if strict {
 			for i, signer := range authInfo.SignerInfos {
 				if i >= len(raw.Signatures) {

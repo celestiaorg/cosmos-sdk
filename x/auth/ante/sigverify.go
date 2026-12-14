@@ -575,8 +575,8 @@ func CountSubKeys(pub cryptotypes.PubKey) int {
 
 // signatureDataToBz converts a SignatureData into raw bytes signature.
 // For SingleSignatureData, it returns the signature raw bytes.
-// For MultiSignatureData, it returns an array of all individual signatures,
-// as well as the aggregated signature.
+// For MultiSignatureData, it returns the output of each signature it holds,
+// followed by the aggregated signature of those signatures.
 func signatureDataToBz(data signing.SignatureData) ([][]byte, error) {
 	if data == nil {
 		return nil, fmt.Errorf("got empty SignatureData")
@@ -586,8 +586,10 @@ func signatureDataToBz(data signing.SignatureData) ([][]byte, error) {
 	case *signing.SingleSignatureData:
 		return [][]byte{data.Signature}, nil
 	case *signing.MultiSignatureData:
-		sigs := [][]byte{}
-		var err error
+		sigs := make([][]byte, 0, len(data.Signatures)+1)
+		// children holds the signature of each direct child: the last entry
+		// of its output.
+		children := make([][]byte, 0, len(data.Signatures))
 
 		for _, d := range data.Signatures {
 			nestedSigs, err := signatureDataToBz(d)
@@ -595,10 +597,11 @@ func signatureDataToBz(data signing.SignatureData) ([][]byte, error) {
 				return nil, err
 			}
 			sigs = append(sigs, nestedSigs...)
+			children = append(children, nestedSigs[len(nestedSigs)-1])
 		}
 
 		multiSignature := cryptotypes.MultiSignature{
-			Signatures: sigs,
+			Signatures: children,
 		}
 		aggregatedSig, err := multiSignature.Marshal()
 		if err != nil {

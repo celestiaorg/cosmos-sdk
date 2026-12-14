@@ -513,8 +513,7 @@ func TestStrictTxDecoderNestedMultisigAllocation(t *testing.T) {
 	require.NoError(t, err)
 	mode := &txtypes.ModeInfo{Sum: &txtypes.ModeInfo_Single_{Single: &txtypes.ModeInfo_Single{Mode: signingtypes.SignMode_SIGN_MODE_DIRECT}}}
 	sig := bytes.Repeat([]byte{7}, 1<<20)
-	const depth = 30
-	for range depth {
+	for range authtx.MaxMultisigDepth {
 		bits := cryptotypes.NewCompactBitArray(1)
 		bits.SetIndex(0, true)
 		mode = &txtypes.ModeInfo{Sum: &txtypes.ModeInfo_Multi_{Multi: &txtypes.ModeInfo_Multi{Bitarray: bits, ModeInfos: []*txtypes.ModeInfo{mode}}}}
@@ -530,7 +529,7 @@ func TestStrictTxDecoderNestedMultisigAllocation(t *testing.T) {
 	_, err = strict(raw)
 	runtime.ReadMemStats(&after)
 	require.NoError(t, err)
-	// Decoding TxRaw copies the signature once. Thirty copies would be 30 MiB.
+	// Decoding TxRaw copies the signature once. A copy per level would add 4 MiB.
 	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(4*len(raw)))
 }
 

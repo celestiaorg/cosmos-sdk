@@ -1,6 +1,6 @@
 module cosmossdk.io/errors
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/pkg/errors v0.9.1
@@ -10,8 +10,8 @@ require (
 
 require (
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/net v0.60.0 // indirect
-	golang.org/x/sys v0.48.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 	google.golang.org/genproto v0.0.0-20230410155749-daa745c078e1 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )

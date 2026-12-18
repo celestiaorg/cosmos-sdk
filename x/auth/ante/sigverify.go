@@ -513,32 +513,76 @@ func CountSubKeys(pub cryptotypes.PubKey) int {
 	return numKeys
 }
 
+// maxSignatureEventDepth is the deepest multisig nesting for which
+// SetPubKeyDecorator emits signature events. A multisig of single signers
+// has depth 1. It matches MaxMultisigDepth on later release lines.
+const maxSignatureEventDepth = 4
+
 // signatureDataToBz converts a SignatureData into raw bytes signature.
 // For SingleSignatureData, it returns the signature raw bytes.
-// For MultiSignatureData, it returns an array of all individual signatures,
-// as well as the aggregated signature.
+// For MultiSignatureData, it returns the output of each signature it holds,
+// followed by the aggregated signature of those signatures. It returns no
+// signatures for a multisig nested deeper than maxSignatureEventDepth, so the
+// output stays linear in the size of the tx. It returns the same errors as
+// before for any depth.
 func signatureDataToBz(data signing.SignatureData) ([][]byte, error) {
+	depth, err := signatureDataDepth(data)
+	if err != nil {
+		return nil, err
+	}
+	if depth > maxSignatureEventDepth {
+		return nil, nil
+	}
+	return signatureDataToBzChecked(data)
+}
+
+// signatureDataDepth returns the multisig nesting depth of data, or the first
+// error that signatureDataToBz finds in it.
+func signatureDataDepth(data signing.SignatureData) (int, error) {
 	if data == nil {
-		return nil, fmt.Errorf("got empty SignatureData")
+		return 0, fmt.Errorf("got empty SignatureData")
 	}
 
 	switch data := data.(type) {
 	case *signing.SingleSignatureData:
+		return 0, nil
+	case *signing.MultiSignatureData:
+		depth := 0
+		for _, d := range data.Signatures {
+			childDepth, err := signatureDataDepth(d)
+			if err != nil {
+				return 0, err
+			}
+			depth = max(depth, childDepth)
+		}
+		return depth + 1, nil
+	default:
+		return 0, sdkerrors.ErrInvalidType.Wrapf("unexpected signature data type %T", data)
+	}
+}
+
+// signatureDataToBzChecked converts data that signatureDataDepth accepted.
+func signatureDataToBzChecked(data signing.SignatureData) ([][]byte, error) {
+	switch data := data.(type) {
+	case *signing.SingleSignatureData:
 		return [][]byte{data.Signature}, nil
 	case *signing.MultiSignatureData:
-		sigs := [][]byte{}
-		var err error
+		sigs := make([][]byte, 0, len(data.Signatures)+1)
+		// children holds the signature of each direct child: the last entry
+		// of its output.
+		children := make([][]byte, 0, len(data.Signatures))
 
 		for _, d := range data.Signatures {
-			nestedSigs, err := signatureDataToBz(d)
+			nestedSigs, err := signatureDataToBzChecked(d)
 			if err != nil {
 				return nil, err
 			}
 			sigs = append(sigs, nestedSigs...)
+			children = append(children, nestedSigs[len(nestedSigs)-1])
 		}
 
 		multiSignature := cryptotypes.MultiSignature{
-			Signatures: sigs,
+			Signatures: children,
 		}
 		aggregatedSig, err := multiSignature.Marshal()
 		if err != nil {

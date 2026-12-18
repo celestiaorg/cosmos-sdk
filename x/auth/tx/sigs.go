@@ -10,6 +10,10 @@ import (
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 )
 
+// MaxMultisigDepth is the maximum nesting depth of a multisig mode info. A
+// multisig of single signers has depth 1.
+const MaxMultisigDepth = 4
+
 // SignatureDataToModeInfoAndSig converts a SignatureData to a ModeInfo and raw bytes signature
 func SignatureDataToModeInfoAndSig(data signing.SignatureData) (*tx.ModeInfo, []byte) {
 	if data == nil {
@@ -56,6 +60,36 @@ func SignatureDataToModeInfoAndSig(data signing.SignatureData) (*tx.ModeInfo, []
 // ModeInfoAndSigToSignatureData converts a ModeInfo and raw bytes signature to a SignatureData or returns
 // an error
 func ModeInfoAndSigToSignatureData(modeInfo *tx.ModeInfo, sig []byte) (signing.SignatureData, error) {
+	if err := checkMultisigDepth(modeInfo, 0); err != nil {
+		return nil, err
+	}
+	return modeInfoAndSigToSignatureData(modeInfo, sig)
+}
+
+// checkMultisigDepth returns an error if modeInfo nests multisigs deeper than
+// MaxMultisigDepth. depth is the number of multisigs that contain modeInfo.
+func checkMultisigDepth(modeInfo *tx.ModeInfo, depth int) error {
+	multi := modeInfo.GetMulti()
+	if multi == nil {
+		return nil
+	}
+	if depth >= MaxMultisigDepth {
+		return fmt.Errorf("multisig nesting depth exceeds %d", MaxMultisigDepth)
+	}
+	for _, mi := range multi.ModeInfos {
+		if err := checkMultisigDepth(mi, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// modeInfoAndSigToSignatureData converts a ModeInfo of checked depth and its
+// raw bytes signature to a SignatureData.
+func modeInfoAndSigToSignatureData(modeInfo *tx.ModeInfo, sig []byte) (signing.SignatureData, error) {
+	if modeInfo == nil {
+		return nil, fmt.Errorf("unexpected nil ModeInfo")
+	}
 	switch modeInfo := modeInfo.Sum.(type) {
 	case *tx.ModeInfo_Single_:
 		return &signing.SingleSignatureData{
@@ -77,7 +111,7 @@ func ModeInfoAndSigToSignatureData(modeInfo *tx.ModeInfo, sig []byte) (signing.S
 
 		sigv2s := make([]signing.SignatureData, len(sigs))
 		for i, mi := range multi.ModeInfos {
-			sigv2s[i], err = ModeInfoAndSigToSignatureData(mi, sigs[i])
+			sigv2s[i], err = modeInfoAndSigToSignatureData(mi, sigs[i])
 			if err != nil {
 				return nil, err
 			}

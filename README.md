@@ -2,26 +2,28 @@
 
 This is Celestia's independent Cosmos SDK repository. [Historical pull requests](https://github.com/celestiaorg/cosmos-sdk-archive/pulls) remain in the original fork. See the [repository migration guide and issue/comment maps](docs/repository-migration/README.md).
 
-It tracks Cosmos SDK v0.52.x and carries the following changes compared to upstream `cosmos/cosmos-sdk`:
+## Relationship to upstream
 
-* Store app version in consensus param store
-* Modify continuous vesting account to add start time
-* Re-add query router for custom abci queries
-* Add v0.52 helpers to facilitate testing
-* Disable heavy bank migrations
-* Backport improvements for DOS protection for x/authz
-* Support historical account number queries
-* Support [CIP-30](https://github.com/celestiaorg/CIPs/blob/main/cips/cip-030.md)
-* The `prove` flag for is set to `false` for tx queries, similarly to celestia/cosmos-sdk v0.46
-* The x/staking migration for delegation keys has been made a lazy migration
-* The x/staking migration for historical info keys has been made a lazy migration
-* The x/slashing migration for validator missed block bitmap has been made a lazy migration
-* The x/slashing key prefix for validator missed block bitmap has been changed from `0x02` to `0x12`
-* The celestia-core celestia-core `BlockAPI` is exposed through the app grpc server. When running in standalone mode the app uses a proxy service to maintain support through same the app grpc port.
-* The default listen address for remote ABCI connections over grpc has been updated from `tcp://127.0.0.1:26658` to `tcp://127.0.0.1:36658`.
-* The default keyring backend has been changed from `os` to `test`.
-* Rewards from the x/distribution module are not auto-claimed. Instead, they can be claimed at arbitrary points in time.
-* Extended `TxResponse` to include `signers` field with the list of transaction signers
+**Upstream base:** [`cosmos/cosmos-sdk` v0.50.14](https://github.com/cosmos/cosmos-sdk/releases/tag/v0.50.14), plus six later commits from upstream `release/v0.50.x`. Release tags show the base in their name, for example `v1.31.0-sdk-v0.50.14`. The `release/v0.5x.x-celestia` branch names count Celestia releases. They are not upstream SDK versions.
+
+**Upstream fixes:** we port the upstream fixes that apply to us one at a time. We do not merge upstream releases.
+
+**Main changes compared to upstream:**
+
+| Area | Change | Changes consensus? |
+|---|---|---|
+| App version | The app version is stored in the consensus params and set in `EndBlock`. `x/upgrade` does not increment it. This is needed by the celestia-app multiplexer. | Yes |
+| ABCI and celestia-core | Wired to [celestia-core](https://github.com/celestiaorg/celestia-core) instead of CometBFT. Adds hooks for the CAT and sequence-aware mempools, priority fields in `CheckTx`, timeout info in `InitChain`/`FinalizeBlock`, and the `BlockAPI` gRPC proxy. The remote ABCI default port is `36658`. | Partly |
+| Celestia CIPs | [CIP-30](https://github.com/celestiaorg/CIPs/blob/main/cips/cip-030.md) and CIP-31. A cap on the max commission rate. Block `MaxGas` cannot be changed. All ante handlers run before any message runs. | Yes |
+| x/distribution | Rewards are not claimed automatically. Rewards pool deposits are limited to the bond denom. Overflow guards are added. | Yes |
+| Migrations | The x/staking and x/slashing store migrations run lazily. The x/slashing missed-block bitmap prefix is `0x12`, not `0x02`. Heavy bank migrations are off. | Yes |
+| Vesting | Continuous vesting accounts have a start time. | Yes |
+| Backported from SDK v0.55 | ML-DSA-65 account keys and hybrid accounts, with the same type URLs as upstream. ML-DSA-65 consensus keys. Validator consensus key rotation. | Yes |
+| Hardening | Weak Ed25519 consensus keys are rejected. DoS limits for x/authz pruning. Fixes from audits and bug bounties in distribution, slashing, staking, evidence, multisig, tx decoding, store and baseapp. | Mostly |
+| Operations | Roll back to a height. Historical account number queries. `signers` in `TxResponse`. The query router for custom ABCI queries is back. `prove` defaults to `false` for tx queries. The default keyring is `test`. | No |
+| Removed | `orm`, `tools/cosmovisor`, the fuzz corpus and most of `docs/`. | No |
+
+To see every change: `git log --no-merges v0.50.14..main`.
 
 Read the [CHANGELOG.md](CHANGELOG.md) for more details.
 

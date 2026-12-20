@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
-	"github.com/bgentry/speakeasy"
 	isatty "github.com/mattn/go-isatty"
+	"golang.org/x/term"
 )
 
 // MinPassLength is the minimum acceptable password length
@@ -19,7 +21,7 @@ const MinPassLength = 8
 // It enforces the password length
 func GetPassword(prompt string, buf *bufio.Reader) (pass string, err error) {
 	if inputIsTty() {
-		pass, err = speakeasy.FAsk(os.Stderr, prompt)
+		pass, err = askPassword(os.Stderr, prompt, readPasswordFromStdin)
 	} else {
 		pass, err = readLineFromBuf(buf)
 	}
@@ -35,6 +37,47 @@ func GetPassword(prompt string, buf *bufio.Reader) (pass string, err error) {
 	}
 
 	return pass, nil
+}
+
+// askPassword prints prompt to w, reads a password with read and prints a
+// newline. It trims surrounding whitespace from the password.
+func askPassword(w io.Writer, prompt string, read func() ([]byte, error)) (string, error) {
+	if prompt != "" {
+		_, _ = fmt.Fprint(w, prompt)
+	}
+	pass, err := read()
+	_, _ = fmt.Fprintln(w)
+	if err != nil {
+		return "", fmt.Errorf("failed during password entry: %w", err)
+	}
+	return strings.TrimSpace(string(pass)), nil
+}
+
+// readPasswordFromStdin reads a line from the stdin terminal with echo off.
+// If a termination signal arrives while it reads, it turns echo back on and
+// exits, so the terminal is not left without echo.
+func readPasswordFromStdin() ([]byte, error) {
+	fd := int(os.Stdin.Fd())
+	state, err := term.GetState(fd)
+	if err != nil {
+		return nil, err
+	}
+
+	sig := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(sig, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	defer close(done)
+	go func() {
+		select {
+		case <-sig:
+			_ = term.Restore(fd, state)
+			os.Exit(1)
+		case <-done:
+		}
+	}()
+
+	return term.ReadPassword(fd)
 }
 
 // GetConfirmation will request user give the confirmation from stdin.

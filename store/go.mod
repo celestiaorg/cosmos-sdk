@@ -11,7 +11,6 @@ require (
 	github.com/cosmos/gogoproto v1.7.0
 	github.com/cosmos/iavl v1.2.0
 	github.com/cosmos/ics23/go v0.11.0
-	github.com/golang/mock v1.6.0
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/hashicorp/go-hclog v1.5.0
 	github.com/hashicorp/go-metrics v0.5.1
@@ -25,6 +24,8 @@ require (
 	google.golang.org/protobuf v1.36.11
 	gotest.tools/v3 v3.5.1
 )
+
+require go.uber.org/mock v0.6.0
 
 require (
 	github.com/DataDog/zstd v1.5.5 // indirect

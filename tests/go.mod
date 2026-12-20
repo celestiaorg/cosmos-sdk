@@ -22,7 +22,6 @@ require (
 	// this version is not used as it is always replaced by the latest Cosmos SDK version
 	github.com/cosmos/cosmos-sdk v0.50.14
 	github.com/cosmos/gogoproto v1.7.2
-	github.com/golang/mock v1.6.0
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.83.2
@@ -31,7 +30,10 @@ require (
 	pgregory.net/rapid v1.1.0
 )
 
-require cosmossdk.io/collections v0.4.0
+require (
+	cosmossdk.io/collections v0.4.0
+	go.uber.org/mock v0.6.0
+)
 
 require (
 	cel.dev/expr v0.25.2 // indirect

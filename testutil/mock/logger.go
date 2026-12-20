@@ -8,7 +8,7 @@ import (
 	reflect "reflect"
 
 	log "cosmossdk.io/log"
-	gomock "github.com/golang/mock/gomock"
+	gomock "go.uber.org/mock/gomock"
 )
 
 // MockLogger is a mock of Logger interface.

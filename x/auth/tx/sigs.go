@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/cosmos/cosmos-sdk/codec"
@@ -64,45 +65,55 @@ func ModeInfoAndSigToSignatureData(modeInfo *tx.ModeInfo, sig []byte) (signing.S
 		}, nil
 
 	case *tx.ModeInfo_Multi_:
-		multi := modeInfo.Multi
-
-		sigs, err := decodeMultisignatures(sig)
-		if err != nil {
-			return nil, err
-		}
-
-		sigv2s := make([]signing.SignatureData, len(sigs))
-		for i, mi := range multi.ModeInfos {
-			sigv2s[i], err = ModeInfoAndSigToSignatureData(mi, sigs[i])
-			if err != nil {
-				return nil, err
-			}
-		}
-
-		return &signing.MultiSignatureData{
-			BitArray:   multi.Bitarray,
-			Signatures: sigv2s,
-		}, nil
+		return multiModeInfoAndSigToSignatureData(modeInfo.Multi, sig)
 
 	default:
 		panic(fmt.Errorf("unexpected ModeInfo data type %T", modeInfo))
 	}
 }
 
-// decodeMultisignatures safely decodes the raw bytes as a MultiSignature protobuf message
+// multiModeInfoAndSigToSignatureData converts a multisig ModeInfo and its raw
+// MultiSignature bytes. The decoded child signatures are sub-slices of sig, so
+// memory stays linear in len(sig) at any nesting depth. Only the leaf
+// signatures are copied, as before.
+func multiModeInfoAndSigToSignatureData(multi *tx.ModeInfo_Multi, sig []byte) (signing.SignatureData, error) {
+	sigs, err := decodeMultisignatures(sig)
+	if err != nil {
+		return nil, err
+	}
+
+	sigv2s := make([]signing.SignatureData, len(sigs))
+	for i, mi := range multi.ModeInfos {
+		if nested, ok := mi.Sum.(*tx.ModeInfo_Multi_); ok {
+			sigv2s[i], err = multiModeInfoAndSigToSignatureData(nested.Multi, sigs[i])
+		} else {
+			sigv2s[i], err = ModeInfoAndSigToSignatureData(mi, bytes.Clone(sigs[i]))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return &signing.MultiSignatureData{
+		BitArray:   multi.Bitarray,
+		Signatures: sigv2s,
+	}, nil
+}
+
+// decodeMultisignatures safely decodes the raw bytes as a MultiSignature
+// protobuf message. The returned signatures are sub-slices of bz.
 func decodeMultisignatures(bz []byte) ([][]byte, error) {
-	multisig := cryptotypes.MultiSignature{}
-	err := multisig.Unmarshal(bz)
+	sigs, hasUnrecognized, err := cryptotypes.UnmarshalMultiSignatureSignatures(bz)
 	if err != nil {
 		return nil, err
 	}
 	// NOTE: it is import to reject multi-signatures that contain unrecognized fields because this is an exploitable
 	// malleability in the protobuf message. Basically an attacker could bloat a MultiSignature message with unknown
 	// fields, thus bloating the transaction and causing it to fail.
-	if len(multisig.XXX_unrecognized) > 0 {
+	if hasUnrecognized {
 		return nil, fmt.Errorf("rejecting unrecognized fields found in MultiSignature")
 	}
-	return multisig.Signatures, nil
+	return sigs, nil
 }
 
 func (g config) MarshalSignatureJSON(sigs []signing.SignatureV2) ([]byte, error) {

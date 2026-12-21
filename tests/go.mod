@@ -22,7 +22,6 @@ require (
 	// this version is not used as it is always replaced by the latest Cosmos SDK version
 	github.com/cosmos/cosmos-sdk v0.50.14
 	github.com/cosmos/gogoproto v1.7.2
-	github.com/golang/mock v1.6.0
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.83.2
@@ -31,7 +30,10 @@ require (
 	pgregory.net/rapid v1.1.0
 )
 
-require cosmossdk.io/collections v0.4.0
+require (
+	cosmossdk.io/collections v0.4.0
+	go.uber.org/mock v0.6.0
+)
 
 require (
 	cel.dev/expr v0.25.2 // indirect
@@ -74,7 +76,6 @@ require (
 	github.com/aws/smithy-go v1.28.11 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bgentry/go-netrc v0.0.0-20140422174119-9fd32a8b3d3d // indirect
-	github.com/bgentry/speakeasy v0.1.1-0.20220910012023-760eaf8b6816 // indirect
 	github.com/bits-and-blooms/bitset v1.8.0 // indirect
 	github.com/celestiaorg/go-square/v4 v4.3.2 // indirect
 	github.com/celestiaorg/nmt v0.24.6 // indirect
@@ -113,7 +114,7 @@ require (
 	github.com/filecoin-project/go-clock v0.1.0 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/getsentry/sentry-go v0.31.1 // indirect
-	github.com/go-jose/go-jose/v4 v4.1.4 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.6 // indirect
 	github.com/go-kit/kit v0.13.0 // indirect
 	github.com/go-kit/log v0.2.1 // indirect
 	github.com/go-logfmt/logfmt v0.6.1 // indirect

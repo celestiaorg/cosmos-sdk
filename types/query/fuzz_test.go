@@ -2,9 +2,8 @@ package query_test
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"testing"
-
-	fuzz "github.com/google/gofuzz"
 
 	"cosmossdk.io/math"
 	"cosmossdk.io/store/prefix"
@@ -29,7 +28,8 @@ func FuzzPagination(f *testing.F) {
 	suite.SetT(new(testing.T))
 	suite.SetupTest()
 
-	gf := fuzz.New()
+	// A fixed seed keeps the corpus the same on every run.
+	rng := rand.New(rand.NewPCG(1, 2))
 	// 1. Set up some seeds.
 	seeds := []*query.PageRequest{
 		new(query.PageRequest),
@@ -39,11 +39,9 @@ func FuzzPagination(f *testing.F) {
 		},
 	}
 
-	// 1.5. Use the inprocess fuzzer to mutate variables.
+	// 1.5. Add random page requests as more seeds.
 	for i := 0; i < 1000; i++ {
-		qr := new(query.PageRequest)
-		gf.Fuzz(qr)
-		seeds = append(seeds, qr)
+		seeds = append(seeds, randomPageRequest(rng))
 	}
 
 	// 2. Now serialize the fuzzers to bytes so that future mutations
@@ -95,4 +93,21 @@ func FuzzPagination(f *testing.F) {
 			return nil
 		})
 	})
+}
+
+// randomPageRequest returns a page request with random field values.
+func randomPageRequest(rng *rand.Rand) *query.PageRequest {
+	qr := &query.PageRequest{
+		Offset:     rng.Uint64(),
+		Limit:      rng.Uint64(),
+		CountTotal: rng.IntN(2) == 0,
+		Reverse:    rng.IntN(2) == 0,
+	}
+	if n := rng.IntN(16); n > 0 {
+		qr.Key = make([]byte, n)
+		for i := range qr.Key {
+			qr.Key[i] = byte(rng.Uint32())
+		}
+	}
+	return qr
 }

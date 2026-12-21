@@ -2,10 +2,11 @@ package decode
 
 import (
 	"encoding/hex"
+	"math/rand/v2"
+	"strconv"
 	"testing"
 
 	"github.com/cosmos/cosmos-proto/anyutil"
-	fuzz "github.com/google/gofuzz"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
@@ -60,17 +61,67 @@ func generateAndAddSeedsFromTx(f *testing.F) {
 		Signatures: nil,
 	}
 	f.Add(mustMarshal(f, tx))
-	fz := fuzz.New()
+	// A fixed seed keeps the corpus the same on every run.
+	rng := rand.New(rand.NewPCG(1, 2))
 	// 1.1. Mutate tx as much and add those as seeds.
 	for i := 0; i < 1e4; i++ {
-		func() {
-			defer func() {
-				_ = recover() // Catch any panics and continue
-			}()
-			fz.Fuzz(tx)
-			f.Add(mustMarshal(f, tx))
-		}()
+		mutateTx(rng, tx)
+		f.Add(mustMarshal(f, tx))
 	}
+}
+
+// mutateTx sets random values in the fields of tx.
+func mutateTx(rng *rand.Rand, tx *txv1beta1.Tx) {
+	tx.Body.Memo = randomString(rng)
+	tx.Body.TimeoutHeight = rng.Uint64()
+	tx.Body.Messages = []*anypb.Any{anyMsg}
+	if rng.IntN(2) == 0 {
+		tx.Body.Messages = append(tx.Body.Messages, &anypb.Any{
+			TypeUrl: randomString(rng),
+			Value:   randomBytes(rng),
+		})
+	}
+
+	tx.AuthInfo.Fee = &txv1beta1.Fee{
+		Amount:   []*basev1beta1.Coin{{Denom: randomString(rng), Amount: strconv.FormatUint(rng.Uint64(), 10)}},
+		GasLimit: rng.Uint64(),
+		Payer:    randomString(rng),
+		Granter:  randomString(rng),
+	}
+	tx.AuthInfo.SignerInfos = []*txv1beta1.SignerInfo{{
+		PublicKey: pkAny,
+		ModeInfo: &txv1beta1.ModeInfo{
+			Sum: &txv1beta1.ModeInfo_Single_{
+				Single: &txv1beta1.ModeInfo_Single{
+					Mode: signingv1beta1.SignMode(rng.IntN(8)),
+				},
+			},
+		},
+		Sequence: rng.Uint64(),
+	}}
+
+	tx.Signatures = nil
+	for j := rng.IntN(3); j > 0; j-- {
+		tx.Signatures = append(tx.Signatures, randomBytes(rng))
+	}
+}
+
+// randomString returns a valid UTF-8 string of up to 32 random runes.
+func randomString(rng *rand.Rand) string {
+	r := make([]rune, rng.IntN(33))
+	for i := range r {
+		r[i] = rune(rng.IntN(0xD800)) // skip surrogates, which are not valid UTF-8
+	}
+	return string(r)
+}
+
+// randomBytes returns up to 32 random bytes.
+func randomBytes(rng *rand.Rand) []byte {
+	b := make([]byte, rng.IntN(33))
+	for i := range b {
+		b[i] = byte(rng.Uint32())
+	}
+	return b
 }
 
 func FuzzInternal_rejectNonADR027TxRaw(f *testing.F) {

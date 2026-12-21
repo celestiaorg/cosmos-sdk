@@ -3,8 +3,10 @@ package gov
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
+	abci "github.com/cometbft/cometbft/abci/types"
 	"github.com/stretchr/testify/suite"
 
 	"cosmossdk.io/math"
@@ -12,8 +14,10 @@ import (
 	"github.com/cosmos/cosmos-sdk/testutil"
 	"github.com/cosmos/cosmos-sdk/testutil/network"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/cosmos-sdk/types/tx"
 	"github.com/cosmos/cosmos-sdk/x/gov/client/cli"
 	govclitestutil "github.com/cosmos/cosmos-sdk/x/gov/client/testutil"
+	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
 	v1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
 	"github.com/cosmos/cosmos-sdk/x/gov/types/v1beta1"
 )
@@ -44,7 +48,7 @@ func (s *DepositTestSuite) submitProposal(val *network.Validator, initialDeposit
 		exactArgs = append(exactArgs, fmt.Sprintf("--%s=%s", cli.FlagDeposit, initialDeposit.String()))
 	}
 
-	_, err := govclitestutil.MsgSubmitLegacyProposal(
+	out, err := govclitestutil.MsgSubmitLegacyProposal(
 		val.ClientCtx,
 		val.Address.String(),
 		fmt.Sprintf("Text Proposal %s", name),
@@ -53,17 +57,45 @@ func (s *DepositTestSuite) submitProposal(val *network.Validator, initialDeposit
 		exactArgs...,
 	)
 	s.Require().NoError(err)
-	s.Require().NoError(s.network.WaitForNextBlock())
+	var txResp sdk.TxResponse
+	s.Require().NoError(val.ClientCtx.Codec.UnmarshalJSON(out.Bytes(), &txResp), out.String())
+	s.Require().Equal(uint32(0), txResp.Code, txResp.RawLog)
 
-	// query proposals, return the last's id
-	res, err := testutil.GetRequest(fmt.Sprintf("%s/cosmos/gov/v1/proposals", val.APIAddress))
+	// The tx is broadcast in sync mode, so it may land after the next block.
+	// Wait until it is committed and read the proposal ID from its events.
+	var id uint64
+	err = s.network.RetryWithTimeout(func() error {
+		resp, err := testutil.GetRequest(fmt.Sprintf("%s/cosmos/tx/v1beta1/txs/%s", val.APIAddress, txResp.TxHash))
+		if err != nil {
+			return err
+		}
+		var txRes tx.GetTxResponse
+		if err := val.ClientCtx.Codec.UnmarshalJSON(resp, &txRes); err != nil {
+			return err
+		}
+		if txRes.TxResponse == nil {
+			return fmt.Errorf("tx %s not found", txResp.TxHash)
+		}
+		id, err = proposalIDFromEvents(txRes.TxResponse.Events)
+		return err
+	}, 30*time.Second, 200*time.Millisecond)
 	s.Require().NoError(err)
-	var proposals v1.QueryProposalsResponse
-	err = s.cfg.Codec.UnmarshalJSON(res, &proposals)
-	s.Require().NoError(err)
-	s.Require().GreaterOrEqual(len(proposals.Proposals), 1)
+	return id
+}
 
-	return proposals.Proposals[len(proposals.Proposals)-1].Id
+// proposalIDFromEvents returns the proposal ID from a submit_proposal event.
+func proposalIDFromEvents(events []abci.Event) (uint64, error) {
+	for _, event := range events {
+		if event.Type != govtypes.EventTypeSubmitProposal {
+			continue
+		}
+		for _, attr := range event.Attributes {
+			if attr.Key == govtypes.AttributeKeyProposalID {
+				return strconv.ParseUint(attr.Value, 10, 64)
+			}
+		}
+	}
+	return 0, fmt.Errorf("no %s event found", govtypes.EventTypeSubmitProposal)
 }
 
 func (s *DepositTestSuite) TearDownSuite() {
@@ -114,13 +146,20 @@ func (s *DepositTestSuite) TestQueryProposalAfterVotingPeriod() {
 	err = s.cfg.Codec.UnmarshalJSON(resp, &proposal)
 	s.Require().NoError(err)
 
-	// waiting for deposit and voting period to end
-	time.Sleep(25 * time.Second)
-
-	// query proposal
-	resp, err = testutil.GetRequest(fmt.Sprintf("%s/cosmos/gov/v1/proposals/%s", val.APIAddress, proposalID))
+	// Wait for the deposit period to end. The proposal does not reach the
+	// minimum deposit, so it is deleted.
+	notFound := fmt.Sprintf("proposal %s doesn't exist", proposalID)
+	err = s.network.RetryWithTimeout(func() error {
+		resp, err := testutil.GetRequest(fmt.Sprintf("%s/cosmos/gov/v1/proposals/%s", val.APIAddress, proposalID))
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(string(resp), notFound) {
+			return fmt.Errorf("proposal %s still exists: %s", proposalID, resp)
+		}
+		return nil
+	}, time.Minute, time.Second)
 	s.Require().NoError(err)
-	s.Require().Contains(string(resp), fmt.Sprintf("proposal %s doesn't exist", proposalID))
 
 	// query deposits
 	deposits := s.queryDeposits(val, proposalID, false, "")

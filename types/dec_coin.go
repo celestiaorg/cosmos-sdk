@@ -212,17 +212,72 @@ func (coins DecCoins) String() string {
 // change. Note, it will not return any zero-amount coins in either the truncated or
 // change coins.
 func (coins DecCoins) TruncateDecimal() (truncatedCoins Coins, changeCoins DecCoins) {
-	for _, coin := range coins {
+	sorted := coins.isSortedUnique()
+	for i, coin := range coins {
 		truncated, change := coin.TruncateDecimal()
 		if !truncated.IsZero() {
-			truncatedCoins = truncatedCoins.Add(truncated)
+			switch {
+			case !sorted:
+				truncatedCoins = truncatedCoins.Add(truncated)
+			case truncatedCoins == nil:
+				truncatedCoins = append(make(Coins, 0, len(coins)-i), truncated)
+			default:
+				truncatedCoins = append(truncatedCoins, truncated)
+			}
 		}
 		if !change.IsZero() {
-			changeCoins = changeCoins.Add(change)
+			switch {
+			case !sorted:
+				changeCoins = changeCoins.Add(change)
+			case changeCoins == nil:
+				changeCoins = append(make(DecCoins, 0, len(coins)-i), change)
+			default:
+				changeCoins = append(changeCoins, change)
+			}
 		}
 	}
 
 	return truncatedCoins, changeCoins
+}
+
+// isSortedUnique returns true if the denoms are in strictly ascending order.
+func (coins DecCoins) isSortedUnique() bool {
+	for i := 1; i < len(coins); i++ {
+		if coins[i-1].Denom >= coins[i].Denom {
+			return false
+		}
+	}
+	return true
+}
+
+// mapAmounts applies f to the amount of each coin and drops zero results. It
+// returns nil if no coin is left.
+func (coins DecCoins) mapAmounts(f func(math.LegacyDec) math.LegacyDec) DecCoins {
+	// The results of a sorted set with unique denoms are already a sorted set,
+	// so they need no merge.
+	sorted := coins.isSortedUnique()
+
+	var res DecCoins
+	for i, coin := range coins {
+		out := DecCoin{
+			Denom:  coin.Denom,
+			Amount: f(coin.Amount),
+		}
+		if out.IsZero() {
+			continue
+		}
+
+		switch {
+		case !sorted:
+			res = res.Add(out)
+		case res == nil:
+			res = append(make(DecCoins, 0, len(coins)-i), out)
+		default:
+			res = append(res, out)
+		}
+	}
+
+	return res
 }
 
 // Add adds two sets of DecCoins.
@@ -360,19 +415,7 @@ func (coins DecCoins) IsAnyNegative() bool {
 //
 // CONTRACT: No zero coins will be returned.
 func (coins DecCoins) MulDec(d math.LegacyDec) DecCoins {
-	var res DecCoins
-	for _, coin := range coins {
-		product := DecCoin{
-			Denom:  coin.Denom,
-			Amount: coin.Amount.Mul(d),
-		}
-
-		if !product.IsZero() {
-			res = res.Add(product)
-		}
-	}
-
-	return res
+	return coins.mapAmounts(func(amount math.LegacyDec) math.LegacyDec { return amount.Mul(d) })
 }
 
 // MulDecTruncate multiplies all the decimal coins by a decimal, truncating. It
@@ -384,19 +427,7 @@ func (coins DecCoins) MulDecTruncate(d math.LegacyDec) DecCoins {
 		return DecCoins{}
 	}
 
-	var res DecCoins
-	for _, coin := range coins {
-		product := DecCoin{
-			Denom:  coin.Denom,
-			Amount: coin.Amount.MulTruncate(d),
-		}
-
-		if !product.IsZero() {
-			res = res.Add(product)
-		}
-	}
-
-	return res
+	return coins.mapAmounts(func(amount math.LegacyDec) math.LegacyDec { return amount.MulTruncate(d) })
 }
 
 // QuoDec divides all the decimal coins by a decimal. It panics if d is zero.
@@ -407,19 +438,7 @@ func (coins DecCoins) QuoDec(d math.LegacyDec) DecCoins {
 		panic("invalid zero decimal")
 	}
 
-	var res DecCoins
-	for _, coin := range coins {
-		quotient := DecCoin{
-			Denom:  coin.Denom,
-			Amount: coin.Amount.Quo(d),
-		}
-
-		if !quotient.IsZero() {
-			res = res.Add(quotient)
-		}
-	}
-
-	return res
+	return coins.mapAmounts(func(amount math.LegacyDec) math.LegacyDec { return amount.Quo(d) })
 }
 
 // QuoDecTruncate divides all the decimal coins by a decimal, truncating. It
@@ -431,19 +450,7 @@ func (coins DecCoins) QuoDecTruncate(d math.LegacyDec) DecCoins {
 		panic("invalid zero decimal")
 	}
 
-	var res DecCoins
-	for _, coin := range coins {
-		quotient := DecCoin{
-			Denom:  coin.Denom,
-			Amount: coin.Amount.QuoTruncate(d),
-		}
-
-		if !quotient.IsZero() {
-			res = res.Add(quotient)
-		}
-	}
-
-	return res
+	return coins.mapAmounts(func(amount math.LegacyDec) math.LegacyDec { return amount.QuoTruncate(d) })
 }
 
 // Empty returns true if there are no coins and false otherwise.

@@ -146,3 +146,41 @@ func (s *KeeperTestSuite) TestAfterValidatorConsKeyUpdated() {
 	require.NoError(err)
 	require.Equal(newPk, gotPk)
 }
+
+func (s *KeeperTestSuite) TestAfterValidatorConsKeyUpdatedToUsedKey() {
+	ctx, keeper := s.ctx, s.slashingKeeper
+	require := s.Require()
+
+	oldPk := ed25519.GenPrivKey().PubKey()
+	newPk := ed25519.GenPrivKey().PubKey()
+	oldConsAddr := sdk.ConsAddress(oldPk.Address())
+	newConsAddr := sdk.ConsAddress(newPk.Address())
+	valAddr := sdk.ValAddress(oldPk.Address())
+	validator, err := stakingtypes.NewValidator(valAddr.String(), newPk, stakingtypes.Description{})
+	require.NoError(err)
+
+	// both keys have signing state from earlier use
+	missedBlocks := map[string][]int64{oldConsAddr.String(): {2}, newConsAddr.String(): {5, 1500}}
+	for _, addr := range []sdk.ConsAddress{oldConsAddr, newConsAddr} {
+		missed := missedBlocks[addr.String()]
+		info := slashingtypes.NewValidatorSigningInfo(addr, 10, 3, time.Unix(100, 0), false, int64(len(missed)))
+		require.NoError(keeper.SetValidatorSigningInfo(ctx, addr, info))
+		for _, index := range missed {
+			require.NoError(keeper.SetMissedBlockBitmapValue(ctx, addr, index, true))
+		}
+	}
+	require.NoError(keeper.AddPubkey(ctx, oldPk))
+
+	s.stakingKeeper.EXPECT().Validator(ctx, valAddr).Return(validator, nil)
+	require.NoError(keeper.Hooks().AfterValidatorConsKeyUpdated(ctx, oldConsAddr, newConsAddr, valAddr))
+
+	// the counter matches the bitmap: only the blocks of the validator count
+	info, err := keeper.GetValidatorSigningInfo(ctx, newConsAddr)
+	require.NoError(err)
+	require.Equal(int64(1), info.MissedBlocksCounter)
+	for index, expected := range map[int64]bool{2: true, 5: false, 1500: false} {
+		missed, err := keeper.GetMissedBlockBitmapValue(ctx, newConsAddr, index)
+		require.NoError(err)
+		require.Equal(expected, missed, "index %d", index)
+	}
+}

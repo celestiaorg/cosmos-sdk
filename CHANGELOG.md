@@ -75,6 +75,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### Bug Fixes
 
+* (server) [#353](https://github.com/celestiaorg/cosmos-sdk/pull/353) The gRPC server accepts at most `max-open-connections` connections, a new key in the `[grpc]` section of app.toml (default 1000).
 * (x/auth) [#318](https://github.com/celestiaorg/cosmos-sdk/pull/318) `CheckTx` and `ReCheckTx` reject a tx whose `timeout_height` equals the last committed height, except before the first block commits. Such a tx could only expire in the next block without paying a fee ([GHSA-m5cv-cwvp-25hg](https://github.com/cosmos/cosmos-sdk/security/advisories/GHSA-m5cv-cwvp-25hg)).
 * (baseapp) [#279](https://github.com/celestiaorg/cosmos-sdk/pull/279) `CheckTx` and `Simulate` between `FinalizeBlock` and `Commit` read the last committed state plus the check state's own writes, instead of a mix of pre- and post-block values ([#206](https://github.com/celestiaorg/cosmos-sdk/issues/206)).
 * (store) [#278](https://github.com/celestiaorg/cosmos-sdk/pull/278) `CacheMultiStoreWithVersion` reads a store that did not exist at the requested version as empty, instead of returning a nil store that panicked on first read.

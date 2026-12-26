@@ -72,6 +72,12 @@ func (k Keeper) MoveValidatorSigningInfo(ctx context.Context, oldAddr, newAddr s
 		return err
 	}
 
+	// The missed blocks counter of the moved info replaces the one at newAddr, so
+	// a bitmap from an earlier use of newAddr no longer has a counter.
+	if err := k.DeleteMissedBlockBitmap(ctx, newAddr); err != nil {
+		return err
+	}
+
 	info.Address = newAddr.String()
 	if err := k.SetValidatorSigningInfo(ctx, newAddr, info); err != nil {
 		return err

@@ -63,6 +63,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### State Machine Breaking
 
+* (x/slashing) [#356](https://github.com/celestiaorg/cosmos-sdk/pull/356) `MsgCreateValidator` fails for a tombstoned consensus key, and x/evidence handles evidence for a tombstoned validator that is not jailed.
 * (x/staking) [#779](https://github.com/celestiaorg/cosmos-sdk-archive/pull/779) `MsgCreateValidator` and a fresh genesis now reject an Ed25519 consensus key that is not a canonical encoding of a point in the prime-order subgroup. Keys already in the validator set are never re-validated, and an exported genesis is not re-checked, so an in-place upgrade or a restart cannot evict a seated validator. For the v11 breaking release; do not backport.
 
 * (baseapp) [#XXX](https://github.com/celestiaorg/cosmos-sdk/pull/XXX) `FinalizeBlock` now executes transactions in two phases. Ante handlers run first for all transactions in block order, followed by message execution for every transaction whose ante handler succeeded. Compared with sequential execution:

@@ -1,8 +1,11 @@
 package keeper_test
 
 import (
+	"time"
+
 	"github.com/cosmos/cosmos-sdk/testutil/testdata"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	slashingtypes "github.com/cosmos/cosmos-sdk/x/slashing/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 )
 
@@ -40,4 +43,32 @@ func (s *KeeperTestSuite) TestAfterValidatorCreatedOrRemoved() {
 
 	_, err = keeper.GetPubkey(ctx, addr.Bytes())
 	require.Error(err)
+}
+
+func (s *KeeperTestSuite) TestAfterValidatorCreatedTombstoned() {
+	ctx, keeper := s.ctx, s.slashingKeeper
+	require := s.Require()
+
+	for _, tombstoned := range []bool{true, false} {
+		_, pubKey, addr := testdata.KeyTestPubAddr()
+		valAddr := sdk.ValAddress(addr)
+		newConsAddr := sdk.ConsAddress(addr)
+		validator, err := stakingtypes.NewValidator(valAddr.String(), pubKey, stakingtypes.Description{})
+		require.NoError(err)
+
+		// signing info that a removed validator left behind
+		info := slashingtypes.NewValidatorSigningInfo(newConsAddr, 10, 3, time.Unix(100, 0), tombstoned, 1)
+		require.NoError(keeper.SetValidatorSigningInfo(ctx, newConsAddr, info))
+
+		s.stakingKeeper.EXPECT().Validator(ctx, valAddr).Return(validator, nil)
+		err = keeper.Hooks().AfterValidatorCreated(ctx, valAddr)
+		_, pubkeyErr := keeper.GetPubkey(ctx, addr.Bytes())
+		if tombstoned {
+			require.ErrorIs(err, slashingtypes.ErrValidatorTombstoned)
+			require.Error(pubkeyErr)
+		} else {
+			require.NoError(err)
+			require.NoError(pubkeyErr)
+		}
+	}
 }

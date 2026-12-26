@@ -29,6 +29,10 @@ const (
 	// DefaultGRPCMaxSendMsgSize defines the default gRPC max message size in
 	// bytes the server can send.
 	DefaultGRPCMaxSendMsgSize = math.MaxInt32
+
+	// DefaultGRPCMaxOpenConnections defines the default maximum number of open
+	// connections of the gRPC server.
+	DefaultGRPCMaxOpenConnections = 1000
 )
 
 // BaseConfig defines the server's basic configuration
@@ -144,6 +148,10 @@ type GRPCConfig struct {
 	// MaxSendMsgSize defines the max message size in bytes the server can send.
 	// The default value is math.MaxInt32.
 	MaxSendMsgSize int `mapstructure:"max-send-msg-size"`
+
+	// MaxOpenConnections defines the maximum number of open connections. More
+	// connections wait until one closes. If it is 0, the default of 1000 applies.
+	MaxOpenConnections uint `mapstructure:"max-open-connections"`
 }
 
 // GRPCWebConfig defines configuration for the gRPC-web server.
@@ -249,10 +257,11 @@ func DefaultConfig() *Config {
 			RPCMaxBodyBytes:    1000000,
 		},
 		GRPC: GRPCConfig{
-			Enable:         true,
-			Address:        DefaultGRPCAddress,
-			MaxRecvMsgSize: DefaultGRPCMaxRecvMsgSize,
-			MaxSendMsgSize: DefaultGRPCMaxSendMsgSize,
+			Enable:             true,
+			Address:            DefaultGRPCAddress,
+			MaxRecvMsgSize:     DefaultGRPCMaxRecvMsgSize,
+			MaxSendMsgSize:     DefaultGRPCMaxSendMsgSize,
+			MaxOpenConnections: DefaultGRPCMaxOpenConnections,
 		},
 		GRPCWeb: GRPCWebConfig{
 			Enable: true,

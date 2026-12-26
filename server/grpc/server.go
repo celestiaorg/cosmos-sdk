@@ -3,8 +3,10 @@ package grpc
 import (
 	"context"
 	"fmt"
+	"math"
 	"net"
 
+	"golang.org/x/net/netutil"
 	"google.golang.org/grpc"
 
 	"cosmossdk.io/log"
@@ -103,6 +105,12 @@ func StartGRPCServer(ctx context.Context, logger log.Logger, cfg config.GRPCConf
 	if err != nil {
 		return fmt.Errorf("failed to listen on address %s: %w", cfg.Address, err)
 	}
+
+	maxOpenConns := cfg.MaxOpenConnections
+	if maxOpenConns == 0 {
+		maxOpenConns = config.DefaultGRPCMaxOpenConnections
+	}
+	listener = netutil.LimitListener(listener, int(min(maxOpenConns, math.MaxInt32)))
 
 	errCh := make(chan error)
 

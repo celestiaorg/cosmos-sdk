@@ -11,9 +11,10 @@ import (
 	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 
 	"github.com/cosmos/cosmos-sdk/codec/legacy"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
 	kmultisig "github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
-	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256r1"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	"github.com/cosmos/cosmos-sdk/crypto/types/multisig"
 	"github.com/cosmos/cosmos-sdk/testutil/testdata"
@@ -289,6 +290,47 @@ func TestConsumeGasForTxSizeHybridMultisig(t *testing.T) {
 	ctx := suite.ctx.WithTxBytes(simTxBytes).WithKVGasConfig(storetypes.GasConfig{})
 	before := ctx.GasMeter().GasConsumed()
 	ctx, err = antehandler(ctx, simTx, true)
+	require.NoError(t, err)
+	require.Equal(t, expectedGas, ctx.GasMeter().GasConsumed()-before)
+}
+
+// TestConsumeGasForTxSizeNonAminoPubKey checks that simulation does not panic
+// when the pubkey in the signer info has no amino registration (secp256r1).
+// It must charge the same gas as for the placeholder secp256k1 pubkey.
+func TestConsumeGasForTxSizeNonAminoPubKey(t *testing.T) {
+	suite := SetupTestSuite(t, true)
+	priv, err := secp256r1.GenPrivKey()
+	require.NoError(t, err)
+	addr := sdk.AccAddress(priv.PubKey().Address())
+
+	simTxBytesFor := func(pubKey cryptotypes.PubKey) (sdk.Tx, []byte) {
+		txBuilder := suite.clientCtx.TxConfig.NewTxBuilder()
+		require.NoError(t, txBuilder.SetMsgs(testdata.NewTestMsg(addr)))
+		txBuilder.SetFeeAmount(testdata.NewTestFeeAmount())
+		txBuilder.SetGasLimit(testdata.NewTestGasLimit())
+		require.NoError(t, txBuilder.SetSignatures(signing.SignatureV2{
+			PubKey: pubKey,
+			Data:   &signing.SingleSignatureData{SignMode: signing.SignMode_SIGN_MODE_DIRECT},
+		}))
+		simTx := txBuilder.GetTx()
+		simTxBytes, err := suite.clientCtx.TxConfig.TxEncoder()(simTx)
+		require.NoError(t, err)
+		return simTx, simTxBytes
+	}
+	simTx, simTxBytes := simTxBytesFor(priv.PubKey())
+
+	params := suite.accountKeeper.GetParams(suite.ctx)
+	placeholder := legacy.Cdc.MustMarshal(legacytx.StdSignature{ //nolint:staticcheck // SA1019: matches the decorator
+		Signature: make([]byte, 64),
+		PubKey:    secp256k1.GenPrivKey().PubKey(),
+	})
+	expectedGas := params.TxSizeCostPerByte * storetypes.Gas(len(simTxBytes)+len(placeholder)+6)
+
+	antehandler := sdk.ChainAnteDecorators(ante.NewConsumeGasForTxSizeDecorator(suite.accountKeeper))
+	// Zero store gas so that only the tx size charge is measured.
+	ctx := suite.ctx.WithTxBytes(simTxBytes).WithKVGasConfig(storetypes.GasConfig{})
+	before := ctx.GasMeter().GasConsumed()
+	require.NotPanics(t, func() { ctx, err = antehandler(ctx, simTx, true) })
 	require.NoError(t, err)
 	require.Equal(t, expectedGas, ctx.GasMeter().GasConsumed()-before)
 }

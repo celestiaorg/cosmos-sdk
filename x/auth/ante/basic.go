@@ -136,13 +136,16 @@ func (cgts ConsumeTxSizeGasDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, sim
 				pubkey = simSecp256k1Pubkey
 			}
 
-			// use stdsignature to mock the size of a full signature
-			simSig := legacytx.StdSignature{ //nolint:staticcheck // SA1019: legacytx.StdSignature is deprecated
-				Signature: simSignature(pubkey),
-				PubKey:    pubkey,
+			sigBz, err := marshalSimSignature(pubkey)
+			if err != nil {
+				// The pubkey has no amino registration (for example
+				// secp256r1). Use the placeholder pubkey for the estimate.
+				pubkey = simSecp256k1Pubkey
+				sigBz, err = marshalSimSignature(pubkey)
+				if err != nil {
+					return ctx, errorsmod.Wrap(sdkerrors.ErrInvalidPubKey, err.Error())
+				}
 			}
-
-			sigBz := legacy.Cdc.MustMarshal(simSig)
 			cost := storetypes.Gas(len(sigBz) + 6)
 
 			// If the pubkey is a multi-signature pubkey, then we estimate for the maximum
@@ -156,6 +159,15 @@ func (cgts ConsumeTxSizeGasDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, sim
 	}
 
 	return next(ctx, tx, simulate)
+}
+
+// marshalSimSignature returns the amino encoding of a placeholder
+// StdSignature for pubkey. It mocks the size of a full signature.
+func marshalSimSignature(pubkey cryptotypes.PubKey) ([]byte, error) {
+	return legacy.Cdc.Marshal(legacytx.StdSignature{ //nolint:staticcheck // SA1019: legacytx.StdSignature is deprecated
+		Signature: simSignature(pubkey),
+		PubKey:    pubkey,
+	})
 }
 
 // simSignature returns a placeholder signature as large as a real signature

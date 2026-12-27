@@ -1,11 +1,13 @@
 package keeper_test
 
 import (
+	"encoding/binary"
 	"testing"
 
 	"gotest.tools/v3/assert"
 
 	"cosmossdk.io/math"
+	storetypes "cosmossdk.io/store/types"
 
 	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -516,4 +518,64 @@ func TestTallyValidatorMultipleDelegations(t *testing.T) {
 	expectedTallyResult := v1.NewTallyResult(expectedYes, expectedAbstain, expectedNo, expectedNoWithVeto)
 
 	assert.Assert(t, tallyResults.Equals(expectedTallyResult))
+}
+
+// TestTallyManyDelegations checks that delegations to validators that are not
+// bonded change neither the tally result nor, above the size of the bonded set,
+// the number of delegations that the tally reads.
+func TestTallyManyDelegations(t *testing.T) {
+	t.Parallel()
+
+	f := initFixture(t)
+
+	valAccAddrs, valAddrs := createValidators(t, f, []int64{5, 6, 7})
+	voter := valAccAddrs[4]
+	for i, amount := range []int64{3_000_000, 2_000_001} {
+		val, err := f.stakingKeeper.GetValidator(f.ctx, valAddrs[i])
+		assert.NilError(t, err)
+		_, err = f.stakingKeeper.Delegate(f.ctx, voter, math.NewInt(amount), stakingtypes.Unbonded, val, true)
+		assert.NilError(t, err)
+	}
+	_, err := f.stakingKeeper.EndBlocker(f.ctx)
+	assert.NilError(t, err)
+
+	proposal, err := f.govKeeper.SubmitProposal(f.ctx, TestProposal, "", "test", "description", voter, false)
+	assert.NilError(t, err)
+	proposal.Status = v1.StatusVotingPeriod
+	assert.NilError(t, f.govKeeper.SetProposal(f.ctx, proposal))
+	assert.NilError(t, f.govKeeper.AddVote(f.ctx, proposal.Id, valAccAddrs[0], v1.NewNonSplitVoteOption(v1.OptionYes), ""))
+	assert.NilError(t, f.govKeeper.AddVote(f.ctx, proposal.Id, valAccAddrs[1], v1.NewNonSplitVoteOption(v1.OptionYes), ""))
+	assert.NilError(t, f.govKeeper.AddVote(f.ctx, proposal.Id, voter, v1.WeightedVoteOptions{
+		{Option: v1.OptionNo, Weight: "0.7"},
+		{Option: v1.OptionAbstain, Weight: "0.3"},
+	}, ""))
+
+	// tally returns the result and the gas, which grows with each read.
+	tally := func(notBonded uint32) (bool, v1.TallyResult, storetypes.Gas) {
+		ctx, _ := f.ctx.CacheContext()
+		for i := range notBonded {
+			// Addresses on both sides of the bonded validators in the store.
+			valAddr := make(sdk.ValAddress, 20)
+			binary.BigEndian.PutUint32(valAddr[16:], i)
+			valAddr[0] = byte(i % 2 * 255)
+			delegation := stakingtypes.NewDelegation(voter.String(), valAddr.String(), math.LegacyOneDec())
+			assert.NilError(t, f.stakingKeeper.SetDelegation(ctx, delegation))
+		}
+		ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+		passes, _, result, err := f.govKeeper.Tally(ctx, proposal)
+		assert.NilError(t, err)
+		return passes, result, ctx.GasMeter().GasConsumed()
+	}
+
+	wantPasses, want, _ := tally(0)
+	assert.Equal(t, "3500000", want.NoCount[:7]) // 70% of 5,000,001
+	_, _, gasFew := tally(10)
+	for _, notBonded := range []uint32{1, 2, 10, 500} {
+		passes, got, gas := tally(notBonded)
+		assert.Equal(t, wantPasses, passes)
+		assert.Assert(t, got.Equals(want), "%d delegations: got %v, want %v", notBonded, got, want)
+		if notBonded > 10 {
+			assert.Equal(t, gasFew, gas)
+		}
+	}
 }

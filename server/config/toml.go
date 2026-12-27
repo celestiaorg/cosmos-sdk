@@ -190,6 +190,10 @@ max-recv-msg-size = "{{ .GRPC.MaxRecvMsgSize }}"
 # The default value is math.MaxInt32.
 max-send-msg-size = "{{ .GRPC.MaxSendMsgSize }}"
 
+# MaxOpenConnections defines the maximum number of open connections. More
+# connections wait until one closes. If it is 0, the default of 1000 applies.
+max-open-connections = {{ .GRPC.MaxOpenConnections }}
+
 ###############################################################################
 ###                        gRPC Web Configuration                           ###
 ###############################################################################

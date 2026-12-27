@@ -123,7 +123,7 @@ func (p Params) ValidateBasic() error {
 	}
 
 	if p.MaxDepositPeriod.Seconds() <= 0 {
-		return fmt.Errorf("maximum deposit period must be positive: %d", p.MaxDepositPeriod)
+		return fmt.Errorf("maximum deposit period must be positive: %s", p.MaxDepositPeriod)
 	}
 
 	quorum, err := sdkmath.LegacyNewDecFromStr(p.Quorum)

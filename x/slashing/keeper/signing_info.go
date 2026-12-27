@@ -116,8 +116,11 @@ func (k Keeper) IsTombstoned(ctx context.Context, consAddr sdk.ConsAddress) bool
 }
 
 // rejectTombstoned returns an error if the signing info of consAddr is tombstoned.
+// The read consumes no gas of the transaction, so the gas of a message that
+// uses a key that is not tombstoned does not change.
 func (k Keeper) rejectTombstoned(ctx context.Context, consAddr sdk.ConsAddress) error {
-	if k.IsTombstoned(ctx, consAddr) {
+	freeCtx := sdk.UnwrapSDKContext(ctx).WithGasMeter(storetypes.NewInfiniteGasMeter())
+	if k.IsTombstoned(freeCtx, consAddr) {
 		return types.ErrValidatorTombstoned.Wrapf("consensus address %s cannot be used by a validator", consAddr)
 	}
 	return nil

@@ -115,6 +115,17 @@ func (k Keeper) IsTombstoned(ctx context.Context, consAddr sdk.ConsAddress) bool
 	return signInfo.Tombstoned
 }
 
+// rejectTombstoned returns an error if the signing info of consAddr is tombstoned.
+// The read consumes no gas of the transaction, so the gas of a message that
+// uses a key that is not tombstoned does not change.
+func (k Keeper) rejectTombstoned(ctx context.Context, consAddr sdk.ConsAddress) error {
+	freeCtx := sdk.UnwrapSDKContext(ctx).WithGasMeter(storetypes.NewInfiniteGasMeter())
+	if k.IsTombstoned(freeCtx, consAddr) {
+		return types.ErrValidatorTombstoned.Wrapf("consensus address %s cannot be used by a validator", consAddr)
+	}
+	return nil
+}
+
 // getMissedBlockBitmapChunk gets the bitmap chunk at the given chunk index for
 // a validator's missed block signing window.
 func (k Keeper) getMissedBlockBitmapChunk(ctx context.Context, addr sdk.ConsAddress, chunkIndex int64) ([]byte, error) {

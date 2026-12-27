@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cometbft/cometbft/crypto"
 	"github.com/stretchr/testify/require"
@@ -188,6 +189,54 @@ func TestDeductFeesNoDelegation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A rejected fee grant must name the granter and the grantee by their bech32
+// addresses. The raw address bytes are not valid UTF-8, and the message goes
+// into the transaction log.
+func TestDeductFeesGrantErrorHasBech32Addresses(t *testing.T) {
+	suite := SetupTestSuite(t, false)
+	protoTxCfg := tx.NewTxConfig(codec.NewProtoCodec(suite.encCfg.InterfaceRegistry), tx.DefaultSignModes)
+	dfd := ante.NewDeductFeeDecorator(suite.accountKeeper, suite.bankKeeper, suite.feeGrantKeeper, nil)
+	feeAnteHandler := sdk.ChainAnteDecorators(dfd)
+
+	accs := suite.CreateTestAccounts(2)
+	payer, granter := accs[0].acc.GetAddress(), accs[1].acc.GetAddress()
+	suite.feeGrantKeeper.EXPECT().
+		UseGrantedFees(gomock.Any(), granter, payer, gomock.Any(), gomock.Any()).
+		Return(sdkerrors.ErrNotFound.Wrap("fee-grant not found"))
+
+	fee := sdk.NewCoins(sdk.NewInt64Coin("atom", 2))
+	msgs := []sdk.Msg{testdata.NewTestMsg(payer)}
+	accNums, seqs := []uint64{accs[0].acc.GetAccountNumber()}, []uint64{accs[0].acc.GetSequence()}
+	tx, err := genTxWithFeeGranter(protoTxCfg, msgs, fee, 10000000, suite.ctx.ChainID(), accNums, seqs, granter, accs[0].priv)
+	require.NoError(t, err)
+
+	_, err = feeAnteHandler(suite.ctx, tx, false)
+	require.ErrorIs(t, err, sdkerrors.ErrNotFound)
+	require.True(t, utf8.ValidString(err.Error()), "error is not valid UTF-8: %q", err.Error())
+	require.Contains(t, err.Error(), granter.String()+" does not allow to pay fees for "+payer.String())
+}
+
+// A missing fee payer account must be named by its bech32 address.
+func TestDeductFeesUnknownPayerErrorHasBech32Address(t *testing.T) {
+	suite := SetupTestSuite(t, false)
+	protoTxCfg := tx.NewTxConfig(codec.NewProtoCodec(suite.encCfg.InterfaceRegistry), tx.DefaultSignModes)
+	dfd := ante.NewDeductFeeDecorator(suite.accountKeeper, suite.bankKeeper, suite.feeGrantKeeper, nil)
+	feeAnteHandler := sdk.ChainAnteDecorators(dfd)
+
+	// The account is not saved to the account keeper.
+	priv, _, payer := testdata.KeyTestPubAddr()
+
+	fee := sdk.NewCoins(sdk.NewInt64Coin("atom", 1))
+	msgs := []sdk.Msg{testdata.NewTestMsg(payer)}
+	tx, err := genTxWithFeeGranter(protoTxCfg, msgs, fee, 10000000, suite.ctx.ChainID(), []uint64{0}, []uint64{0}, nil, priv)
+	require.NoError(t, err)
+
+	_, err = feeAnteHandler(suite.ctx, tx, false)
+	require.ErrorIs(t, err, sdkerrors.ErrUnknownAddress)
+	require.True(t, utf8.ValidString(err.Error()), "error is not valid UTF-8: %q", err.Error())
+	require.Contains(t, err.Error(), "fee payer address: "+payer.String()+" does not exist")
 }
 
 // don't consume any gas

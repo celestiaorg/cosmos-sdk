@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"time"
 
 	"golang.org/x/net/netutil"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
 
 	"cosmossdk.io/log"
 
@@ -20,6 +22,12 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	_ "github.com/cosmos/cosmos-sdk/types/tx/amino" // Import amino.proto file for reflection
 )
+
+// maxConnectionIdle is the time after which the server closes a connection
+// that has no open RPC. An idle client can thus not hold a slot of
+// MaxOpenConnections forever. A grpc.KeepaliveParams option passed with
+// WithGRPCServerOptions replaces it.
+var maxConnectionIdle = 5 * time.Minute
 
 // GRPCServerOption configures the gRPC server constructed by NewGRPCServer.
 type GRPCServerOption func(*grpcServerConfig)
@@ -60,6 +68,7 @@ func NewGRPCServer(clientCtx client.Context, app types.Application, cfg config.G
 		grpc.ForceServerCodec(codec.NewProtoCodec(clientCtx.InterfaceRegistry).GRPCCodec()),
 		grpc.MaxSendMsgSize(maxSendMsgSize),
 		grpc.MaxRecvMsgSize(maxRecvMsgSize),
+		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: maxConnectionIdle}),
 	}
 	serverOpts = append(serverOpts, serverConfig.grpcOpts...)
 

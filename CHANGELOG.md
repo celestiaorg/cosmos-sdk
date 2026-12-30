@@ -72,6 +72,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
     * Each message uses the context produced by its transaction's ante handler. Context-carried values, such as consensus parameters, are therefore captured during the ante phase.
     * Block gas is no longer consumed or enforced. Transactions remain subject to their individual gas limits. Celestia configures `block.max_gas = -1` to keep block gas unlimited.
 * (x/consensus) [#XXX](https://github.com/celestiaorg/cosmos-sdk/pull/XXX) `MsgUpdateParams` now rejects any change to `block.max_gas`. With the two-phase execution model, a block gas limit hit mid-execution would leave ante writes (fees, sequences) committed while message writes revert, so the block gas limit must stay at its current (unlimited) value.
+* (x/slashing) [#357](https://github.com/celestiaorg/cosmos-sdk/pull/357) A rotation to a consensus key that was used before clears the old missed-block bitmap of that key, so the missed-block counter agrees with the bitmap.
 
 ### Bug Fixes
 

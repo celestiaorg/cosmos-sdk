@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"errors"
 
 	"cosmossdk.io/collections"
 	"cosmossdk.io/math"
@@ -24,6 +25,7 @@ func (keeper Keeper) Tally(ctx context.Context, proposal v1.Proposal) (passes, b
 
 	totalVotingPower := math.LegacyZeroDec()
 	currValidators := make(map[string]v1.ValidatorGovInfo)
+	var bondedValidators []sdk.ValAddress
 
 	// fetch all the bonded validators, insert them into currValidators
 	err = keeper.sk.IterateBondedValidatorsByPower(ctx, func(index int64, validator stakingtypes.ValidatorI) (stop bool) {
@@ -38,6 +40,7 @@ func (keeper Keeper) Tally(ctx context.Context, proposal v1.Proposal) (passes, b
 			math.LegacyZeroDec(),
 			v1.WeightedVoteOptions{},
 		)
+		bondedValidators = append(bondedValidators, valBz)
 
 		return false
 	})
@@ -62,8 +65,12 @@ func (keeper Keeper) Tally(ctx context.Context, proposal v1.Proposal) (passes, b
 			currValidators[valAddrStr] = val
 		}
 
-		// iterate over all delegations from voter, deduct from any delegated-to validators
-		err = keeper.sk.IterateDelegations(ctx, voter, func(index int64, delegation stakingtypes.DelegationI) (stop bool) {
+		// iterate over the delegations from voter, deduct from any delegated-to validators
+		delegations, err := keeper.tallyDelegations(ctx, voter, bondedValidators)
+		if err != nil {
+			return false, err
+		}
+		for _, delegation := range delegations {
 			valAddrStr := delegation.GetValidatorAddr()
 
 			if val, ok := currValidators[valAddrStr]; ok {
@@ -82,11 +89,6 @@ func (keeper Keeper) Tally(ctx context.Context, proposal v1.Proposal) (passes, b
 				}
 				totalVotingPower = totalVotingPower.Add(votingPower)
 			}
-
-			return false
-		})
-		if err != nil {
-			return false, err
 		}
 
 		return false, keeper.Votes.Remove(ctx, collections.Join(vote.ProposalId, sdk.AccAddress(voter)))
@@ -165,4 +167,36 @@ func (keeper Keeper) Tally(ctx context.Context, proposal v1.Proposal) (passes, b
 
 	// If more than 1/2 of non-abstaining voters vote No, proposal fails
 	return false, false, tallyResults, nil
+}
+
+// tallyDelegations returns all delegations from voter to bondedValidators. It
+// can include others, but it never reads more than 2*len(bondedValidators)+1.
+func (keeper Keeper) tallyDelegations(ctx context.Context, voter sdk.AccAddress, bondedValidators []sdk.ValAddress) ([]stakingtypes.DelegationI, error) {
+	var delegations []stakingtypes.DelegationI
+	tooMany := false
+	err := keeper.sk.IterateDelegations(ctx, voter, func(_ int64, delegation stakingtypes.DelegationI) (stop bool) {
+		tooMany = len(delegations) == len(bondedValidators)
+		if !tooMany {
+			delegations = append(delegations, delegation)
+		}
+		return tooMany
+	})
+	if err != nil || !tooMany {
+		return delegations, err
+	}
+
+	// Some delegations are to validators that are not bonded. Look up only the
+	// ones that count.
+	delegations = delegations[:0]
+	for _, valAddr := range bondedValidators {
+		delegation, err := keeper.sk.Delegation(ctx, voter, valAddr)
+		if errors.Is(err, stakingtypes.ErrNoDelegation) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		delegations = append(delegations, delegation)
+	}
+	return delegations, nil
 }

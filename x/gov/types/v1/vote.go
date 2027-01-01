@@ -89,9 +89,11 @@ func ValidWeightedVoteOption(option WeightedVoteOption) bool {
 const maxWeightLen = len("1.") + math.LegacyPrecision
 
 // isWeightTooLong returns true if weight has too many digits to be at most 1.
-// Leading zeros do not count, because weights with them are valid.
+// A leading "+" or "--" and leading zeros do not count, because
+// LegacyNewDecFromStr accepts weights with them.
 func isWeightTooLong(weight string) bool {
-	return len(strings.TrimLeft(strings.TrimPrefix(weight, "+"), "0")) > maxWeightLen
+	weight = strings.TrimPrefix(strings.TrimPrefix(weight, "--"), "+")
+	return len(strings.TrimLeft(weight, "0")) > maxWeightLen
 }
 
 // WeightedVoteOptions describes array of WeightedVoteOptions

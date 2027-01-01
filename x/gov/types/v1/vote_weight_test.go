@@ -36,6 +36,7 @@ func TestWeightValidityMatchesFullParse(t *testing.T) {
 		"1.000000000000000000", "1.0000000000000000000", "1.000000000000000001", "0.000000000000000001", "0.999999999999999999",
 		zeros + "1", zeros + "1.000000000000000000", "+" + zeros + "1.000000000000000000", zeros + "0.5", zeros + "2",
 		"-" + zeros + "1", zeros, zeros + ".1", "0." + zeros, "1" + zeros, "1." + zeros, strings.Repeat("9", 1000), "0.1.1", "0_1", " 1", "1e0", "0x1",
+		"--1", "--.5", "--1.000000000000000000", "--1.000000000000000001", "--" + zeros + "1.000000000000000000", "--" + zeros + "2",
 	} {
 		requireSameValidity(t, weight)
 	}
@@ -49,11 +50,17 @@ func TestWeightValidityMatchesFullParse(t *testing.T) {
 		}
 		requireSameValidity(t, string(b))
 	}
-	// Well-formed weights near the bounds.
+	// Well-formed weights near the bounds, behind every prefix of up to three signs.
+	signs := []string{""}
+	for i := 0; i < len(signs); i++ {
+		if len(signs[i]) < 3 {
+			signs = append(signs, signs[i]+"+", signs[i]+"-")
+		}
+	}
 	for i := 0; i < 50_000; i++ {
 		frac := new(big.Int).Rand(r, big.NewInt(1_000_000_000_000_000_000)).String()
 		frac = strings.Repeat("0", r.Intn(20-min(len(frac), 19))) + frac
-		requireSameValidity(t, strings.Repeat("0", r.Intn(30))+string("012"[r.Intn(3)])+"."+frac)
+		requireSameValidity(t, signs[i%len(signs)]+strings.Repeat("0", r.Intn(30))+string("012"[r.Intn(3)])+"."+frac)
 	}
 }
 

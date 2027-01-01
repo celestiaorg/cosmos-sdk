@@ -64,16 +64,7 @@ func NewWeightedVoteOption(option VoteOption, weight math.LegacyDec) *WeightedVo
 
 // IsValid returns true if the sub vote is valid and false otherwise.
 func (w *WeightedVoteOption) IsValid() bool {
-	weight, err := math.LegacyNewDecFromStr(w.Weight)
-	if err != nil {
-		return false
-	}
-
-	if !weight.IsPositive() || weight.GT(math.LegacyNewDec(1)) {
-		return false
-	}
-
-	return ValidVoteOption(w.Option)
+	return ValidWeightedVoteOption(*w)
 }
 
 // NewNonSplitVoteOption creates a single option vote with weight 1
@@ -83,11 +74,26 @@ func NewNonSplitVoteOption(option VoteOption) WeightedVoteOptions {
 
 // ValidWeightedVoteOption returns true if the sub vote is valid and false otherwise.
 func ValidWeightedVoteOption(option WeightedVoteOption) bool {
+	if isWeightTooLong(option.Weight) {
+		return false
+	}
 	weight, err := math.LegacyNewDecFromStr(option.Weight)
 	if err != nil || !weight.IsPositive() || weight.GT(math.LegacyNewDec(1)) {
 		return false
 	}
 	return ValidVoteOption(option.Option)
+}
+
+// maxWeightLen is the length of "1.000000000000000000", the longest valid
+// weight without a sign and leading zeros.
+const maxWeightLen = len("1.") + math.LegacyPrecision
+
+// isWeightTooLong returns true if weight has too many digits to be at most 1.
+// A leading "+" or "--" and leading zeros do not count, because
+// LegacyNewDecFromStr accepts weights with them.
+func isWeightTooLong(weight string) bool {
+	weight = strings.TrimPrefix(strings.TrimPrefix(weight, "--"), "+")
+	return len(strings.TrimLeft(weight, "0")) > maxWeightLen
 }
 
 // WeightedVoteOptions describes array of WeightedVoteOptions
